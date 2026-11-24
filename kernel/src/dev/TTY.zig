@@ -47,7 +47,7 @@ pub fn putChar(self: *Self, c: u8) void {
     if (self.termios.lflag.ISIG) blk: {
         if (c == self.termios.cc[@intFromEnum(V.INTR)]) {
             if (self.foreground_task) |task| {
-                if (!scheduler.queueSignal(task, root.proc.signals.SIGINT)) {
+                if (!scheduler.queueSignal(task, root.proc.signals.sigs.SIGINT)) {
                     log.err("Failed to queue the SIGINT signal for task {d}", .{task});
                 }
             }
@@ -156,7 +156,7 @@ pub fn read(self: *Self, buf: []u8) usize {
     return i;
 }
 
-pub fn waitAndRead(self: *Self, buf: []u8) error{Interrupted}!usize {
+pub fn waitAndRead(self: *Self, buf: []u8) error{ Interrupted, RestartableInterrupted }!usize {
     const saved_flags = io.disableInterrupts();
     defer io.restoreFlags(saved_flags);
 
@@ -164,7 +164,7 @@ pub fn waitAndRead(self: *Self, buf: []u8) error{Interrupted}!usize {
         // Interrupts must be disabled whenever these conditions are checked.
         if (scheduler.getCurrentProcess()) |process| {
             if ((process.pending_signals & ~process.blocked_signals) != 0)
-                return error.Interrupted;
+                return error.RestartableInterrupted;
         }
 
         if (self.line_ready)

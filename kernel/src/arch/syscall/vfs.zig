@@ -1,10 +1,11 @@
 const std = @import("std");
 const root = @import("root");
+const sys = @import("../syscall.zig");
 const SyscallFrame = @import("../syscall.zig").SyscallFrame;
 const errno = @import("errno.zig");
 const scheduler = root.proc.scheduler;
 const File = root.fs.File;
-const saftey = @import("safety.zig");
+const safety = root.safety;
 
 const log = std.log.scoped(._sysvfs);
 
@@ -86,7 +87,7 @@ comptime {
     std.debug.assert(@offsetOf(LinuxStat, "st_atime") == 72);
 }
 
-const validateUserRange = saftey.validateUserRange;
+const validateUserRange = safety.validateUserRange;
 
 // Copy only checked bytes; a terminator may occur before an unmapped page.
 fn copyUserPath(addr: usize, buffer: []u8) error{ InvalidAddress, NameTooLong }![]const u8 {
@@ -108,7 +109,7 @@ fn copyUserPath(addr: usize, buffer: []u8) error{ InvalidAddress, NameTooLong }!
     return error.NameTooLong;
 }
 
-fn copyUserIovecs(addr: usize, count: usize, access: saftey.UserAccess, buffer: []File.iovec) i64 {
+fn copyUserIovecs(addr: usize, count: usize, access: safety.UserAccess, buffer: []File.iovec) i64 {
     // Bounds the multiplication and kernel stack usage before accessing memory.
     if (count > MAX_IOVECS or count > buffer.len) return errno.EINVAL;
     if (count == 0) return 0;
@@ -127,7 +128,7 @@ fn copyUserIovecs(addr: usize, count: usize, access: saftey.UserAccess, buffer: 
     return 0;
 }
 
-pub fn read(frame: *SyscallFrame) i64 {
+pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
     const fd = frame.rdi;
     const count = frame.rdx;
 
@@ -153,9 +154,11 @@ pub fn read(frame: *SyscallFrame) i64 {
         error.PermissionDenied => {
             return errno.EACCES;
         },
-        error.Interrupted => {
+        error.RestartableInterrupted => {
+            restartable.* = true;
             return errno.EINTR;
         },
+        // error.Interrupted => {}, Should never be a regular Interrupted, if so we have a bug, cuz it should be RestartableInterrupted
         else => {
             log.err("Error reading file: {s}", .{@errorName(err)});
             return errno.EIO;
@@ -232,7 +235,7 @@ pub fn ioctl(frame: *SyscallFrame) i64 {
     }
 
     const info = file.ioctlInfo(@intCast(request)) orelse return errno.ENOTTY;
-    const access: saftey.UserAccess = @enumFromInt(@intFromEnum(info.access));
+    const access: safety.UserAccess = @enumFromInt(@intFromEnum(info.access));
     if (!validateUserRange(arg, info.size, access)) return errno.EFAULT;
 
     return file.ioctl(@intCast(request), arg) catch |err| {

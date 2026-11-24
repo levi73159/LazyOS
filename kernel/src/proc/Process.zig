@@ -119,6 +119,8 @@ signal_actions: [64]signals.SignalAction = @splat(.{}),
 pending_signals: u64 = 0,
 blocked_signals: u64 = 0,
 
+sigstack: signals.SignalStack = .{},
+
 cwd: FS.WorkingDirectory,
 
 pub fn getFile(self: *Self, fd: u8) ?*File {

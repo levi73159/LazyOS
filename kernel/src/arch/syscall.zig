@@ -10,49 +10,26 @@ const errno = @import("syscall/errno.zig");
 const sysvfs = @import("syscall/vfs.zig");
 const sysmem = @import("syscall/memory.zig");
 const syssig = @import("syscall/signals.zig");
+pub const SyscallFrame = root.arch.registers.SyscallFrame;
 
 const log = std.log.scoped(._syscall);
 
-pub const SyscallFrame = extern struct {
-    rbp: u64,
-    rsi: u64,
-    rdi: u64,
-
-    r15: u64,
-    r14: u64,
-    r13: u64,
-    r12: u64,
-    // r11 is the rflags
-    r10: u64,
-    r9: u64,
-    r8: u64,
-
-    rdx: u64,
-    // rcx is the rip
-    rbx: u64,
-    rax: u64,
-
-    /// AKA the return address (syscall puts this in the rcx register)
-    user_rip: u64,
-    /// syscall puts this in the r11 register for sysret
-    user_rflags: u64,
-};
-
+// Entry scratch only: syscallEntry copies this into SyscallFrame.user_rsp.
 pub export var user_rsp: u64 = 0xdeadbeef1;
 pub export var kernel_rsp: u64 = 0xdeadbeef2; // set by the kernel before calling user code
 
-export fn syscallHandler(frame: *SyscallFrame) callconv(.c) void {
+export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) callconv(.c) void {
     const num = frame.rax;
+
+    var restartable = false;
     const val = switch (num) {
-        0 => sysvfs.read(frame),
+        0 => sysvfs.read(frame, &restartable),
         1 => sysvfs.write(frame),
         2 => sysvfs.open(frame),
         3 => sysvfs.close(frame),
         4 => sysvfs.lstat(frame), // TODO: when we add symlink support we need this function to be a new function that will follow the finall symlink
         5 => sysvfs.fstat(frame),
         6 => sysvfs.lstat(frame),
-        9 => sysmem.mmap(frame),
-        13 => syssig.rt_sigaction(frame),
         16 => sysvfs.ioctl(frame),
         20 => sysvfs.writev(frame),
         79 => sysvfs.getcwd(frame),
@@ -60,6 +37,15 @@ export fn syscallHandler(frame: *SyscallFrame) callconv(.c) void {
         72 => sysvfs.fcntl(frame),
         262 => sysvfs.newfstatat(frame),
 
+        13 => syssig.rt_sigaction(frame),
+        15 => {
+            root.proc.signals.sigexit(frame, simd);
+            return;
+        },
+        131 => syssig.signalstack(frame),
+        14 => syssig.rt_sigprocmask(frame),
+
+        9 => sysmem.mmap(frame),
         11 => sysmem.munmap(frame),
         12 => sysmem.brk(frame),
         231 => sys_exit_group(frame),
@@ -69,8 +55,6 @@ export fn syscallHandler(frame: *SyscallFrame) callconv(.c) void {
         186 => sys_gettid(frame),
         218 => sys_gettid(frame), // set_tid_address (stub it with fake TID address of 1 since we don't have threads)
         295 => sysvfs.preadv(frame),
-        14 => @as(i64, 0), // rt_sigprocmask — mask signals, stub ok
-        131 => @as(i64, 0), // sigaltstack — alternate signal stack, stub ok
         200 => @as(i64, 0), // tkill — send signal to thread, stub ok
         310 => @as(i64, 0), // process_vm_readv — read another process memory, stub ok
         26 => @as(i64, 0), // msync — sync memory to file, stub ok
@@ -80,7 +64,7 @@ export fn syscallHandler(frame: *SyscallFrame) callconv(.c) void {
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);
 
-    frame.user_rip = root.proc.signals.checkPendingSignals(frame.user_rip);
+    root.proc.signals.checkPendingSignals(frame, simd, num, restartable);
 }
 
 fn sys_getpid(_: *SyscallFrame) i64 {

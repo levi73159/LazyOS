@@ -160,6 +160,7 @@ pub fn init() Error!Self {
     if (!checkCompatibility()) {
         return error.NotCompatible;
     }
+    @import("fpu.zig").init();
 
     var self = std.mem.zeroes(Self);
     var rawinfo = std.mem.zeroes(CpuidInfoHolder);

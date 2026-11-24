@@ -12,6 +12,7 @@ pub const msr = @import("msr.zig");
 pub const io = @import("io.zig");
 pub const registers = @import("registers.zig");
 pub const CPU = @import("CPU.zig");
+pub const fpu = @import("fpu.zig");
 pub const bootinfo = @import("bootinfo.zig");
 pub const descriptors = @import("descriptors.zig");
 pub const limine = @import("limine.zig");

@@ -214,6 +214,7 @@ pub const Error = error{
     InvalidSeek,
     NotImplemented,
     Interrupted,
+    RestartableInterrupted,
 } || Disk.DiskError;
 
 inner: AnyFs,
