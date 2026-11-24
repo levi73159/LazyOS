@@ -31,11 +31,15 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         5 => sysvfs.fstat(frame),
         6 => sysvfs.lstat(frame),
         16 => sysvfs.ioctl(frame),
+        19 => sysvfs.readv(frame),
         20 => sysvfs.writev(frame),
         79 => sysvfs.getcwd(frame),
+        80 => sysvfs.chdir(frame),
         217 => sysvfs.getdents64(frame),
         72 => sysvfs.fcntl(frame),
         262 => sysvfs.newfstatat(frame),
+        295 => sysvfs.preadv(frame),
+        296 => errno.ESPIPE, // pwritev, nothing is seekable yet, so we don't support this yet
 
         13 => syssig.rt_sigaction(frame),
         15 => {
@@ -54,7 +58,6 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         39 => sys_getpid(frame),
         186 => sys_gettid(frame),
         218 => sys_gettid(frame), // set_tid_address (stub it with fake TID address of 1 since we don't have threads)
-        295 => sysvfs.preadv(frame),
         200 => @as(i64, 0), // tkill — send signal to thread, stub ok
         310 => @as(i64, 0), // process_vm_readv — read another process memory, stub ok
         26 => @as(i64, 0), // msync — sync memory to file, stub ok

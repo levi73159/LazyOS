@@ -5,6 +5,7 @@ const SyscallFrame = @import("../syscall.zig").SyscallFrame;
 const errno = @import("errno.zig");
 const scheduler = root.proc.scheduler;
 const File = root.fs.File;
+const FS = root.fs.FileSystem;
 const safety = root.safety;
 
 const log = std.log.scoped(._sysvfs);
@@ -168,7 +169,12 @@ pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
     return @intCast(n);
 }
 
-pub fn preadv(frame: *SyscallFrame) i64 {
+// TODO: make this real preadv right now syscall will just return ESPIPE
+pub fn preadv(_: *SyscallFrame) i64 {
+    return errno.ESPIPE;
+}
+
+pub fn readv(frame: *SyscallFrame) i64 {
     const fd = frame.rdi;
 
     const count = frame.rdx;
@@ -464,6 +470,40 @@ pub fn getcwd(frame: *SyscallFrame) i64 {
     dest[needed - 1] = 0;
 
     return @intCast(needed);
+}
+
+pub fn chdir(frame: *SyscallFrame) i64 {
+    var path_buffer: [MAX_PATH]u8 = undefined;
+    const path = copyUserPath(frame.rdi, &path_buffer) catch |err| {
+        return if (err == error.NameTooLong)
+            errno.ENAMETOOLONG
+        else
+            errno.EFAULT;
+    };
+
+    if (path.len == 0) {
+        log.err("chdir: path is empty", .{});
+        return errno.ENOENT;
+    }
+
+    const proc = scheduler.getCurrentProcess() orelse {
+        @branchHint(.cold);
+        log.err("No current process", .{});
+        return errno.EAGAIN;
+    };
+
+    const resolved_path = FS.resolvePath(root.heap.allocator(), proc.cwd.path, path) catch |err| {
+        log.err("Failed to resolve path {s}: {s}", .{ path, @errorName(err) });
+        return errno.EIO;
+    };
+    defer root.heap.allocator().free(resolved_path);
+
+    proc.updateCWD(root.heap.allocator(), resolved_path) catch |err| {
+        log.err("Failed to update CWD to {s}: {s}", .{ resolved_path, @errorName(err) });
+        return errno.EIO;
+    };
+
+    return 0;
 }
 
 pub fn getdents64(frame: *SyscallFrame) i64 {
