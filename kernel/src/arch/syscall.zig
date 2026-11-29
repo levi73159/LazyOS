@@ -66,6 +66,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         else => errno.ENOSYS,
 
         57 => sysproc.fork(frame, simd),
+        61 => sysproc.wait4(frame),
     };
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);

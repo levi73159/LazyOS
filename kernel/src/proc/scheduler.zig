@@ -580,6 +580,25 @@ pub fn taskExit(reason: ExitReason) noreturn {
     @panic("Exited task resumed");
 }
 
+pub fn reapChild(parent_id: u32, child_id: u32) error{ NoChild, ChildStillRunning }!ExitReason {
+    const flags = io.disableInterrupts();
+    defer io.restoreFlags(flags);
+
+    const child = getTask(child_id) orelse return error.NoChild;
+    if (child.parent != parent_id) return error.NoChild;
+
+    const reason = switch (child.state) {
+        .zombied => |r| r,
+        .dead => return error.NoChild, // child already reaped...
+        else => return error.ChildStillRunning,
+    };
+
+    child.state = .{ .dead = reason.code() };
+    task_has_died = true;
+
+    return reason;
+}
+
 pub fn markExited(task: *Task, reason: ExitReason) void {
     task.state = if (task.parent != null)
         .{ .zombied = reason }
@@ -588,11 +607,15 @@ pub fn markExited(task: *Task, reason: ExitReason) void {
 }
 
 pub fn waitForTaskToExit(id: u32) u64 {
-    // check if task is alreay dead or gone
+    const saved_flags = io.disableInterrupts();
+    defer io.restoreFlags(saved_flags);
+
+    // Check the exit state and register the waiter with interrupts disabled.
     while (true) {
         if (getTask(id)) |task| {
             switch (task.state) {
                 .dead => |exitval| return exitval,
+                .zombied => |reason| return reason.code(),
                 else => {},
             }
         } else {
@@ -606,8 +629,8 @@ pub fn waitForTaskToExit(id: u32) u64 {
             } };
         }
 
-        io.sti();
-        asm volatile ("hlt");
+        // Sleep atomically, then protect the next state check after waking.
+        asm volatile ("sti; hlt; cli" ::: .{ .memory = true });
     }
 }
 
