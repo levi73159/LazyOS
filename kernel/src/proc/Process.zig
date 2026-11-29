@@ -25,7 +25,7 @@ pub const AnonymousPage = struct {
     kind: enum { mmap, brk },
 };
 
-const MemoryRegion = struct {
+pub const MemoryRegion = struct {
     phys: u64,
     page_count: u64,
 };
@@ -34,37 +34,77 @@ const Tcb = extern struct {
     self: usize,
 };
 
+pub const OpenFile = struct {
+    shared: *SharedFile,
+    flags: u32 = 0, // descriptor flags (O_CLOEXEC, etc)
+};
+
+pub const SharedFile = struct {
+    file: File,
+    ref_count: u32 = 1,
+
+    pub fn incref(self: *SharedFile) void {
+        const flags = root.io.disableInterrupts();
+        defer root.io.restoreFlags(flags);
+
+        std.debug.assert(self.ref_count > 0);
+        self.ref_count += 1;
+    }
+
+    pub fn decref(self: *SharedFile) void {
+        const last_ref = blk: {
+            const flags = root.io.disableInterrupts();
+            defer root.io.restoreFlags(flags);
+
+            std.debug.assert(self.ref_count > 0);
+            self.ref_count -= 1;
+            break :blk self.ref_count == 0;
+        };
+
+        if (last_ref) {
+            self.file.close();
+            root.heap.allocator().destroy(self);
+        }
+    }
+};
+
 pub const FD_TABLE_SIZE = 256;
 pub const FdTable = struct {
-    table: [FD_TABLE_SIZE]?File,
-    desc_flags: [FD_TABLE_SIZE]u32 = @splat(0),
+    table: [FD_TABLE_SIZE]?OpenFile,
     idx: u8,
 
     pub fn empty() FdTable {
         return .{
-            .table = [_]?File{null} ** FD_TABLE_SIZE,
+            .table = @splat(null),
             .idx = 0,
         };
+    }
+
+    // Copy descriptors while retaining the shared open-file descriptions.
+    pub fn copy(self: *const FdTable) FdTable {
+        const flags = root.io.disableInterrupts();
+        defer root.io.restoreFlags(flags);
+
+        for (self.table) |maybe_file| {
+            if (maybe_file) |file| file.shared.incref();
+        }
+        return self.*;
     }
 
     pub fn getFile(self: *FdTable, fd: u8) ?*File {
         if (fd >= self.table.len) return null;
         if (self.table[fd] == null) return null;
-        return &self.table[fd].?;
+        return &self.table[fd].?.shared.file;
     }
 
     // returns null if out of handles
     pub fn allocHandle(self: *FdTable) ?u8 {
-        if (self.idx >= self.table.len) return null;
-        if (self.table[self.idx] == null) {
-            self.idx += 1;
-            return self.idx - 1;
-        } else {
-            for (self.table[self.idx..], 0..) |f, i| {
-                if (f == null) {
-                    self.idx += @intCast(i);
-                    return self.idx - 1;
-                }
+        for (0..FD_TABLE_SIZE) |i| {
+            const idx = (@as(usize, self.idx) + i) % FD_TABLE_SIZE;
+
+            if (self.table[idx] == null) {
+                self.idx = @intCast((idx + 1) % FD_TABLE_SIZE);
+                return @intCast(idx);
             }
         }
 
@@ -72,28 +112,65 @@ pub const FdTable = struct {
     }
 
     pub fn allocAndSet(self: *FdTable, file: File) ?u8 {
-        const idx = self.allocHandle() orelse return null;
-        self.table[idx] = file;
-        return idx;
+        const allocator = root.heap.allocator();
+        const shared = allocator.create(SharedFile) catch return null;
+        shared.* = .{ .file = file };
+
+        const index = blk: {
+            const flags = root.io.disableInterrupts();
+            defer root.io.restoreFlags(flags);
+
+            const idx = self.allocHandle() orelse break :blk null;
+            self.table[idx] = .{ .shared = shared };
+            break :blk @as(?u8, idx);
+        };
+
+        if (index == null) allocator.destroy(shared);
+        return index;
     }
 
     pub fn setFile(self: *FdTable, fd: u8, file: File) void {
-        self.table[fd] = file;
+        const allocator = root.heap.allocator();
+        const shared = allocator.create(SharedFile) catch @panic("OOM");
+        shared.* = .{ .file = file };
+
+        const old = blk: {
+            const flags = root.io.disableInterrupts();
+            defer root.io.restoreFlags(flags);
+
+            const previous = self.table[fd];
+            self.table[fd] = .{ .shared = shared };
+            break :blk previous;
+        };
+
+        if (old) |entry| entry.shared.decref();
     }
 
+    // returns zero if no flags set or if fd is invalid/unused
     pub fn getFlags(self: *FdTable, fd: u8) u32 {
-        return self.desc_flags[fd];
+        return if (self.table[fd]) |f| f.flags else 0;
     }
 
     pub fn setFlags(self: *FdTable, fd: u8, flags: u32) void {
-        self.desc_flags[fd] = flags;
+        if (self.table[fd]) |*f| f.flags = flags;
     }
 
     // note if pointer is allocated it will
     pub fn freeHandle(self: *FdTable, fd: u8) void {
-        self.idx = fd;
-        self.table[fd] = null;
-        self.desc_flags[fd] = 0;
+        const old = blk: {
+            const flags = root.io.disableInterrupts();
+            defer root.io.restoreFlags(flags);
+
+            const entry = self.table[fd];
+            self.table[fd] = null;
+            self.idx = fd; // next alloc will start here
+            break :blk entry;
+        };
+
+        if (old) |entry|
+            entry.shared.decref()
+        else
+            log.warn("freeHandle called on unused fd {d}, double free or bad fd got", .{fd});
     }
 };
 
@@ -205,7 +282,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
     }
 
     const stack_pages = (USER_STACK_SIZE + paging.PAGE_SIZE - 1) / paging.PAGE_SIZE;
-    const stack_phys = try pmem.kernel().allocPages(stack_pages);
+    const stack_phys = try pmem.user().allocPages(stack_pages);
 
     try regions.append(allocator, .{
         .phys = stack_phys,
@@ -238,7 +315,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
     const tls_total_size = std.mem.alignForward(usize, tcb_offset + @sizeOf(Tcb), root.PAGE_SIZE);
 
     const tls_pages = tls_total_size / paging.PAGE_SIZE;
-    const tls_phys = try pmem.kernel().allocPages(tls_pages);
+    const tls_phys = try pmem.user().allocPages(tls_pages);
 
     try regions.append(allocator, .{
         .phys = tls_phys,
@@ -311,13 +388,13 @@ pub fn freeAnonymousPage(self: *Self, index: usize) void {
 
 pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
     for (self.regions.items) |region| {
-        // Loader allocations belong to the kernel physical allocator.
-        pmem.kernel().freePages(region.phys, region.page_count);
+        // ELF segments, user stacks, and TLS use the user physical allocator.
+        pmem.user().freePages(region.phys, region.page_count);
     }
     self.regions.deinit(allocator);
 
-    // ELF, stack, and TLS belong to regions/kernel pmem above. Only
-    // syscall-created anonymous frames belong to user pmem.
+    // Anonymous frames use the same allocator but have separate ownership
+    // records so munmap/brk can release them independently of loader regions.
     for (self.anonymous_pages.items) |page| {
         if (page.phys) |phys| pmem.user().freePage(phys);
     }
@@ -327,8 +404,8 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
 
     self.cwd.close(allocator);
 
-    for (&self.fd_table.table) |*file| {
-        if (file.*) |*f| f.close();
+    for (self.fd_table.table) |file| {
+        if (file) |f| f.shared.decref();
     }
 }
 
@@ -345,7 +422,7 @@ fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64_Phdr, data: []const u8, re
     );
 
     const pages = total_size / paging.PAGE_SIZE;
-    const phys = try pmem.kernel().allocPages(pages);
+    const phys = try pmem.user().allocPages(pages);
 
     try regions.append(allocator, .{
         .phys = phys,

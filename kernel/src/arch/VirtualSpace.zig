@@ -105,10 +105,100 @@ pml4: *PageTable,
 guard_pages: std.ArrayList(GuardPage) = .empty,
 regions: std.StringArrayHashMapUnmanaged(Region) = .empty,
 
+// Only frames allocated by copy(); ordinary mappings remain caller-owned.
+copied_frames: std.ArrayList(u64) = .empty,
+copied_names: std.ArrayList([]u8) = .empty,
+
 pub fn init() Self {
     const pml4 = createPageTable();
     return .{ .pml4 = pml4 };
 }
+
+// ==================================================================================================
+// ===============================I USED AI FOR THIS AT 5 AM=========================================
+// ==================================================================================================
+
+/// Copy private 4 KiB user mappings at the same virtual addresses and share
+/// upper-half kernel mappings. The result owns its copied data frames until
+/// deinit; do not also register those frames as owned Process allocations.
+/// Shared/device mappings need an explicit sharing policy before using this
+/// operation on them. The caller must keep the source mappings stable.
+pub fn copy(self: *const Self) CopyError!Self {
+    const allocator = @import("../memory/heap.zig").allocator();
+
+    var result: Self = .{ .pml4 = try allocatePageTable() };
+    errdefer result.deinit();
+
+    @memcpy(result.pml4[256..], self.pml4[256..]);
+    try result.copyPageTable(result.pml4[0..256], self.pml4[0..256], 4, true);
+
+    for (self.guard_pages.items) |guard| {
+        try result.guard_pages.append(allocator, .{
+            .name = try result.copyName(guard.name),
+            .virt = guard.virt,
+        });
+    }
+    var regions = self.regions.iterator();
+    while (regions.next()) |entry| {
+        var region = entry.value_ptr.*;
+        region.name = try result.copyName(region.name);
+        try result.regions.put(allocator, try result.copyName(entry.key_ptr.*), region);
+    }
+
+    return result;
+}
+
+fn copyName(self: *Self, name: []const u8) ![]const u8 {
+    const allocator = @import("../memory/heap.zig").allocator();
+    try self.copied_names.ensureUnusedCapacity(allocator, 1);
+    const owned = try allocator.dupe(u8, name);
+    self.copied_names.appendAssumeCapacity(owned);
+    return owned;
+}
+
+// Link each allocation into result immediately so deinit also unwinds partial
+// copies. Walk the actual page tables: region names are not a mapping index.
+pub const CopyError = std.mem.Allocator.Error || error{
+    UnsupportedSupervisorMapping,
+    UnsupportedHugePage,
+};
+
+fn copyPageTable(self: *Self, dest: []PageEntry, source: []const PageEntry, level: u8, user: bool) CopyError!void {
+    const allocator = @import("../memory/heap.zig").allocator();
+    for (source, dest) |entry, *out| {
+        if (!entry.present) {
+            out.* = entry; // Preserve guards and other non-present entries.
+            continue;
+        }
+
+        const user_accessible = user and entry.user;
+        if (level == 1) {
+            if (!user_accessible) return error.UnsupportedSupervisorMapping;
+            try self.copied_frames.ensureUnusedCapacity(allocator, 1);
+            const phys = try pmem.user().allocPage();
+            self.copied_frames.appendAssumeCapacity(phys);
+
+            const from: [*]const u8 = @ptrFromInt(bootinfo.toVirtualHHDM(entry.getAddress()));
+            const to: [*]u8 = @ptrFromInt(bootinfo.toVirtualHHDM(phys));
+            @memcpy(to[0..PAGE_SIZE], from[0..PAGE_SIZE]);
+
+            out.* = entry; // Retain permissions and software flags.
+            out.address = @intCast(phys >> 12);
+            out.accessed = false;
+            out.dirty = false;
+        } else {
+            if (entry.page_size) return error.UnsupportedHugePage;
+            const table = try allocatePageTable();
+            out.* = entry;
+            out.address = @intCast(bootinfo.toPhysicalHHDM(@intFromPtr(table)) >> 12);
+            out.accessed = false;
+            const source_table: *const PageTable = @ptrFromInt(bootinfo.toVirtualHHDM(entry.getAddress()));
+            try self.copyPageTable(table, source_table, level - 1, user_accessible);
+        }
+    }
+}
+
+// ==================================================================================================
 
 pub fn deinit(self: *Self) void {
     for (self.pml4[0..256]) |entry| {
@@ -121,6 +211,10 @@ pub fn deinit(self: *Self) void {
 
     self.regions.deinit(allocator);
     self.guard_pages.deinit(allocator);
+    for (self.copied_frames.items) |phys| pmem.user().freePage(phys);
+    self.copied_frames.deinit(allocator);
+    for (self.copied_names.items) |name| allocator.free(name);
+    self.copied_names.deinit(allocator);
 }
 
 pub fn safeDeinit(self: *Self) void {
@@ -168,9 +262,13 @@ pub fn addGuardPage(self: *Self, allocator: std.mem.Allocator, name: []const u8,
 }
 
 fn createPageTable() *PageTable {
-    const phys = pmem.kernel().allocPage() catch {
+    return allocatePageTable() catch {
         @panic("Failed to allocate page: Out of memory");
     };
+}
+
+fn allocatePageTable() !*PageTable {
+    const phys = try pmem.kernel().allocPage();
     std.debug.assert(phys % PAGE_SIZE == 0); // should always hold
     const ptr: *PageTable = @ptrFromInt(bootinfo.toVirtualHHDM(phys));
     ptr.* = std.mem.zeroes(PageTable);

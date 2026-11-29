@@ -8,6 +8,7 @@ const gdt = arch.descriptors.gdt;
 const pit = root.pit;
 const Process = @import("Process.zig");
 const boot = root.boot;
+const FS = root.fs.FileSystem;
 
 const PAGE_SIZE = heap.PAGE_SIZE;
 
@@ -20,7 +21,8 @@ var paused: bool = false;
 pub const TaskState = union(enum) {
     ready, // ready to run
     running, // currently running
-    dead: u64, // task is dead (with return value)
+    dead: u8, // task is dead (with return value will be deleated)
+    zombied: ExitReason, // task is dead but not collected by parent (with exit value)
     waiting: WaitingState, // waiting for task with id
     wait_input, // TODO: make it where it will specify which TTY this is waiting for
 };
@@ -28,6 +30,18 @@ pub const TaskState = union(enum) {
 pub const WaitType = enum(u8) {
     wake, // waits for task to be called
     exit, // waits for task to exit
+};
+
+pub const ExitReason = union(enum) {
+    signal: u8, // exited due to signal
+    exit: u8, // exited normally with exit code
+
+    pub fn code(self: ExitReason) u8 {
+        return switch (self) {
+            .signal => |sig| sig,
+            .exit => |c| c,
+        };
+    }
 };
 
 pub const WaitingState = struct {
@@ -42,6 +56,7 @@ pub const Task = struct {
     process: ?*Process = null,
 
     next: ?*Task,
+    parent: ?u32 = null, // parent task id
 
     id: u32,
     state: TaskState,
@@ -98,9 +113,9 @@ pub fn schedule(frame: *arch.registers.InterruptFrame, simd: arch.irq.SIMD_PTR) 
 
     if (current) |task| {
         checkWaitingTasks(task);
-        if (task.state == .dead) {
-            task_has_died = true;
-            log.info("Task {d} is dead", .{task.id});
+        if (task.state == .dead or task.state == .zombied) {
+            if (task.state == .dead) task_has_died = true;
+            log.info("Task {d} has exited", .{task.id});
         } else {
             // blocked task — only save registers, don't touch state, otherwise make state ready
             task.registers = frame.*;
@@ -162,7 +177,7 @@ fn checkWaitingTasks(task: *Task) void {
                     }
                 },
                 .exit => {
-                    if (task.state == .dead) {
+                    if (task.state == .dead or task.state == .zombied) {
                         log.debug("Waking task {d} because task {d} exited", .{ node.id, task.id });
                         node.state = .ready;
                     }
@@ -363,6 +378,119 @@ pub fn spawnProcess(process: *Process) !u32 {
     return task.id;
 }
 
+// NOTE: Right now we only impl copy/fork for userland processes, not kernel tasks. This may be changed but rn it is not needed.
+pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, simd: arch.irq.SIMD_PTR) !u32 {
+    if (parent.process == null) {
+        log.err("Parent must have a process: task id: {d}", .{parent.id});
+        return error.InvalidArgument;
+    }
+
+    const process = parent.process.?;
+
+    const allocator = heap.allocator();
+
+    const kstack = try allocator.alignedAlloc(u8, .@"16", STACK_SIZE);
+    errdefer allocator.free(kstack);
+
+    const child_process = try allocator.create(Process);
+    errdefer allocator.destroy(child_process);
+
+    var child_vmm = try process.vmem.copy();
+    errdefer child_vmm.deinit();
+
+    var child_anonymous_pages = std.ArrayList(Process.AnonymousPage).empty;
+    errdefer child_anonymous_pages.deinit(allocator);
+
+    var child_regions = std.ArrayList(Process.MemoryRegion).empty;
+    errdefer child_regions.deinit(allocator);
+    for (process.anonymous_pages.items) |page| {
+        const AnonymousPage = Process.AnonymousPage;
+
+        const child_page = AnonymousPage{
+            .virt = page.virt,
+            .kind = page.kind,
+            .phys = if (page.phys) |_| child_vmm.getPhys(page.virt, true).? else null,
+        };
+
+        try child_anonymous_pages.append(allocator, child_page);
+    }
+
+    for (child_vmm.copied_frames.items) |phys| {
+        var anonymous_page = false;
+        for (child_anonymous_pages.items) |page| {
+            if (page.phys == phys) {
+                anonymous_page = true;
+                break;
+            }
+        }
+        if (anonymous_page) continue;
+
+        try child_regions.append(allocator, .{
+            .phys = phys,
+            .page_count = 1,
+        });
+    }
+
+    // copy metadata
+    var child_cwd = try FS.WorkingDirectory.open(allocator, process.cwd.fs, process.cwd.path);
+    errdefer child_cwd.close(allocator);
+
+    var regs = sysframe.toFrame();
+    regs.rax = 0;
+
+    var frame = arch.registers.InterruptFrame{
+        .cs = @intFromEnum(gdt.Segment.user_code),
+        .ss = @intFromEnum(gdt.Segment.user_data),
+        .ds = @intFromEnum(gdt.Segment.user_data),
+    };
+    frame.setFrame(&regs);
+
+    // Finish fallible allocations before transferring frames and retaining files.
+    const child_task = try allocator.create(Task);
+    errdefer allocator.destroy(child_task);
+
+    child_vmm.copied_frames.clearRetainingCapacity();
+    child_process.* = .{
+        .entry = process.entry,
+        .stack_top = process.stack_top,
+        .cwd = child_cwd,
+        .vmem = child_vmm,
+        .anonymous_pages = child_anonymous_pages,
+        .regions = child_regions,
+        .tcb_base = process.tcb_base,
+        .fd_table = process.fd_table.copy(),
+        .pending_signals = 0,
+        .sigstack = process.sigstack,
+        .signal_actions = process.signal_actions,
+        .tls_size = process.tls_size,
+        .blocked_signals = process.blocked_signals,
+        .mmap_current = process.mmap_current,
+        .tls_base = process.tls_base,
+        .brk_current = process.brk_current,
+        .brk_base = process.brk_base,
+    };
+
+    child_task.* = .{
+        .stack = kstack,
+        .process = child_process,
+        .parent = parent.id,
+        .registers = frame,
+        .simd = simd.*,
+        .fs_base = msr.read(msr.MSR_FSBASE),
+        .state = .ready,
+        // set by appendTask
+        .id = 0,
+        .next = null,
+    };
+
+    const flags = io.disableInterrupts();
+    appendTask(child_task);
+    io.restoreFlags(flags);
+
+    log.debug("Forked process task {d} entry={x} ustack={x} kstack={x}", .{ child_task.id, child_process.entry, child_process.stack_top, @intFromPtr(kstack.ptr) + STACK_SIZE });
+    return child_task.id;
+}
+
 /// NOTE: also sets id
 fn appendTask(task: *Task) void {
     if (task_list) |list| {
@@ -430,7 +558,7 @@ fn removeTask(task: *Task) void {
 
 pub fn killTask(id: u32) void {
     if (getTask(id)) |task| {
-        task.state = .{ .dead = 137 }; // SIGKILL
+        task.state = .{ .dead = 137 }; // SIGKILL TODO: send actual signal to process if it has one
     }
 }
 
@@ -438,13 +566,25 @@ pub fn currentTask() u32 {
     return if (current) |task| task.id else 0;
 }
 
-pub fn taskExit(code: u64) noreturn {
+pub fn taskExit(reason: ExitReason) noreturn {
     io.cli();
-    current.?.state = .{ .dead = code };
+    if (current.?.state != .dead and current.?.state != .zombied) {
+        current.?.state = if (current.?.parent != null)
+            .{ .zombied = reason }
+        else
+            .{ .dead = reason.code() };
+    }
 
     asm volatile ("int $0x81" ::: .{ .memory = true });
 
     @panic("Exited task resumed");
+}
+
+pub fn markExited(task: *Task, reason: ExitReason) void {
+    task.state = if (task.parent != null)
+        .{ .zombied = reason }
+    else
+        .{ .dead = reason.code() };
 }
 
 pub fn waitForTaskToExit(id: u32) u64 {
@@ -492,7 +632,7 @@ pub fn wakeTask(id: u32) void {
     if (getTask(id)) |task| {
         switch (task.state) {
             .waiting => task.state = .ready,
-            .dead => {}, // can't wake dead task
+            .dead, .zombied => {}, // exited tasks cannot be woken
             else => {}, // already ready or running
         }
     }
@@ -566,7 +706,7 @@ pub fn queueSignal(id: u32, sig: u8) bool {
 
     if (sig == 0 or sig > 64) return false;
     const task = if (id == 0) getCurrentTask() else getTask(id) orelse return false;
-    if (task.state == .dead) return false;
+    if (task.state == .dead or task.state == .zombied) return false;
     const process = task.process orelse return false;
 
     if (process.signal_actions[sig - 1].handler == 1)

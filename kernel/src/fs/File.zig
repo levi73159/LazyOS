@@ -31,8 +31,7 @@ dir_pending: ?FS.DirIterator.Entry = null,
 dir_offset: u64 = 0,
 
 pub const Error = FS.Error;
-const UnxpectedEOF = error{UnexpectedEOF} || Error;
-const AllocReadError = std.mem.Allocator.Error || UnxpectedEOF;
+const AllocReadError = std.mem.Allocator.Error || Error || error{UnexpectedEOF};
 
 pub fn close(self: *Self) void {
     if (self.dir_iterator) |*iter| iter.deinit();

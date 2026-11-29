@@ -98,16 +98,15 @@ pub fn checkPendingSignals(frame: *registers.SyscallFrame, simd: root.arch.isr.S
         }
         handleUserSignal(sig, &f, simd) catch {
             std.log.err("checkPendingSignals: failed to handle signal {d}", .{sig});
-            scheduler.taskExit(128 + sigs.SIGSEGV);
+            scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
         };
         frame.setFrame(&f);
         return;
     }
 
-    if (action.handler == 1) {
-        current_process.pending_signals &= ~bit;
-    } else {
-        defaultHandle(sig);
+    current_process.pending_signals &= ~bit;
+    if (action.handler == 0) {
+        defaultHandle(sig, null);
     }
 }
 
@@ -135,38 +134,41 @@ pub fn handleInterruptReturn(
             var f: registers.Frame = frame.toFrame();
             handleUserSignal(sig, &f, simd) catch {
                 std.log.err("checkPendingSignals: failed to handle signal {d}", .{sig});
-                scheduler.getCurrentTask().state = .{
-                    .dead = @as(u64, 128) + sigs.SIGSEGV,
-                };
+                scheduler.markExited(scheduler.getCurrentTask(), .{ .signal = sigs.SIGSEGV });
                 scheduler.schedule(frame, simd);
+                return;
             };
             frame.setFrame(&f);
         } else {
             // default behavior
-            switch (sig) {
-                sigs.SIGINT, sigs.SIGKILL, sigs.SIGTERM => {
-                    process.pending_signals &= ~bit;
-
-                    // Mark dead; don't halt inside the interrupt handler.
-                    scheduler.getCurrentTask().state = .{
-                        .dead = @as(u64, 128) + sig,
-                    };
-
-                    // Replace frame with another task's saved context.
-                    scheduler.schedule(frame, simd);
-                },
-                else => {
-                    std.log.warn("Unhandled signal {d} in defaultHandle", .{sig});
-                }, // Other default actions aren't implemented yet.
-            }
+            process.pending_signals &= ~bit;
+            defaultHandle(sig, .{ .frame = frame, .simd = simd });
         }
     }
 }
 
-fn defaultHandle(sig: u8) void {
+fn defaultHandle(sig: u8, notaskexit: ?struct { frame: *root.arch.registers.InterruptFrame, simd: root.arch.isr.SIMD_PTR }) void {
     switch (sig) {
-        sigs.SIGKILL, sigs.SIGTERM, sigs.SIGINT => {
-            scheduler.taskExit(128 + sig);
+        sigs.SIGHUP,
+        sigs.SIGINT,
+        sigs.SIGQUIT,
+        sigs.SIGILL,
+        sigs.SIGTRAP,
+        sigs.SIGABRT,
+        sigs.SIGBUS,
+        sigs.SIGFPE,
+        sigs.SIGKILL,
+        sigs.SIGSEGV,
+        sigs.SIGPIPE,
+        sigs.SIGALRM,
+        sigs.SIGTERM,
+        => {
+            if (notaskexit) |n| {
+                scheduler.markExited(scheduler.getCurrentTask(), .{ .signal = sig });
+                scheduler.schedule(n.frame, n.simd);
+            } else {
+                scheduler.taskExit(.{ .signal = sig });
+            }
         },
         else => {
             // TODO: implement other default
@@ -260,21 +262,21 @@ fn handleUserSignal(sig: u8, frame: *registers.Frame, simd: root.arch.isr.SIMD_P
 
 pub fn sigexit(frame: *registers.SyscallFrame, simd: root.arch.isr.SIMD_PTR) void {
     if (!saftey.validateUserRange(frame.user_rsp, @sizeOf(u64), .read))
-        scheduler.taskExit(128 + sigs.SIGSEGV);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     var stack = StackHelper.initNoRedZone(frame.user_rsp) catch {
         std.log.err("sigexit: invalid RSP {x}", .{frame.user_rsp});
-        scheduler.taskExit(128 + sigs.SIGSEGV);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     };
 
     const context_addr = stack.pop(u64) catch {
         std.log.err("failed to pop", .{});
-        scheduler.taskExit(255);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     };
 
     if (!saftey.validateUserRange(context_addr, @sizeOf(UContext), .read)) {
         @branchHint(.unlikely);
         std.log.err("sig saved frame addr corrupted..., 0x{x}", .{context_addr});
-        scheduler.taskExit(255);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     }
 
     // Snapshot untrusted memory before validating and committing the restore.
@@ -285,12 +287,12 @@ pub fn sigexit(frame: *registers.SyscallFrame, simd: root.arch.isr.SIMD_PTR) voi
     if (!validMContext(&saved.mcontext, &restored_simd)) {
         @branchHint(.unlikely);
         std.log.err("sigexit: invalid mcontext {x}, courropted", .{context_addr});
-        scheduler.taskExit(128 + sigs.SIGSEGV);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     }
 
     const process = scheduler.getCurrentProcess() orelse {
         std.log.err("sigexit: no current process", .{});
-        scheduler.taskExit(128 + sigs.SIGSEGV);
+        scheduler.taskExit(.{ .signal = sigs.SIGSEGV });
     };
 
     var restored_regs: registers.Frame = .{};

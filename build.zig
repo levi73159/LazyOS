@@ -23,8 +23,23 @@ pub fn build(b: *std.Build) void {
 
     uacpi.link(b, kernel_mod);
 
+    // A separate compilation with no requested binary output lets ZLS collect
+    // compiler diagnostics without installing artifacts or building disk images.
+    const check = b.step("check", "Check the kernel and Zig shell without installing");
+    const kernel_check = b.addExecutable(.{
+        .name = "kernel-check",
+        .root_module = kernel_mod,
+        .use_llvm = true,
+        .use_lld = true,
+    });
+    kernel_check.entry = .disabled;
+    kernel_check.pie = false;
+    kernel_check.setLinkerScript(kernel_dep.path("linker.ld"));
+    check.dependOn(&kernel_check.step);
+
     const converted = assets.convert(b);
     const programs = prgs.make(b, options);
+    check.dependOn(programs.check);
     const img = image.make(b, kernel_exe, programs, converted);
 
     qemu.addSteps(b, options, img);

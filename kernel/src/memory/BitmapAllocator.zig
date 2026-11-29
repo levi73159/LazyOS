@@ -100,7 +100,7 @@ pub fn allocPage(self: *Self) !u64 {
         }
     }
 
-    return error.OutOfMemroy;
+    return error.OutOfMemory;
 }
 
 fn overlapsRange(entry_base: u64, entry_len: u64, range: PhysRange) bool {
@@ -157,7 +157,7 @@ pub fn allocPages(self: *Self, count: usize) !u64 {
         }
     }
 
-    return error.OutOfMemroy;
+    return error.OutOfMemory;
 }
 
 pub fn allocPagesV(self: *Self, count: usize) !u64 {

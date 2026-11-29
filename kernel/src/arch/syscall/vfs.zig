@@ -373,6 +373,7 @@ pub fn open(frame: *SyscallFrame) i64 {
     if (process.fd_table.allocAndSet(file)) |fd| {
         return fd;
     } else {
+        file.close();
         return errno.EMFILE;
     }
 }
@@ -386,13 +387,10 @@ pub fn close(frame: *SyscallFrame) i64 {
     };
 
     if (fd > std.math.maxInt(u8)) return errno.EBADF;
-    if (process.getFile(@intCast(fd))) |file| {
-        file.close();
-        process.fd_table.freeHandle(@intCast(fd));
-        return 0;
-    }
+    if (process.getFile(@intCast(fd)) == null) return errno.EBADF;
+    process.fd_table.freeHandle(@intCast(fd));
 
-    return errno.EBADF;
+    return 0;
 }
 
 pub fn fstat(frame: *SyscallFrame) i64 {
@@ -664,7 +662,7 @@ fn getDirHandle(process: *root.proc.Process, dirfd: i32) !*root.fs.FileSystem.Ha
     };
 
     if (file.handle.metadata.kind != .directory) {
-        return error.NotADirectory;
+        return error.NotDirectory;
     }
 
     return &file.handle;
@@ -742,18 +740,17 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
 
 pub fn convertErrorToErrno(err: anyerror) i64 {
     return switch (err) {
+        error.OutOfMemory => errno.ENOMEM,
         error.FileNotFound => errno.ENOENT,
         error.PermissionDenied => errno.EACCES,
         error.NotDirectory => errno.ENOTDIR,
         error.NotImplemented => errno.ENOSYS,
-        error.InvalidFileDescriptor => errno.EBADF,
+        error.InvalidFileDescriptor, error.BadFileHandle => errno.EBADF,
         error.InvalidWorkingDirectory => errno.EINVAL,
         error.Overflow => errno.EOVERFLOW,
         error.Interrupted => errno.EINTR,
-        error.NotADirectory => errno.ENOTDIR,
         error.InvalidPath => errno.EINVAL,
         error.InvalidArgument => errno.EINVAL,
-        error.InvalidHandle => errno.EBADF,
         else => errno.EIO,
     };
 }

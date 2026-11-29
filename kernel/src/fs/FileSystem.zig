@@ -33,7 +33,7 @@ pub const WorkingDirectory = struct {
             func(fs, &handle);
         };
 
-        if (handle.metadata.kind != .directory) return error.NotADirectory;
+        if (handle.metadata.kind != .directory) return error.NotDirectory;
 
         return WorkingDirectory{
             .fs = fs,
@@ -63,7 +63,7 @@ pub const WorkingDirectory = struct {
             func(self.fs, &handle);
         };
 
-        if (handle.metadata.kind != .directory) return error.NotADirectory;
+        if (handle.metadata.kind != .directory) return error.NotDirectory;
 
         if (self.fs.vtable.close_file) |func| {
             func(self.fs, &self.handle);

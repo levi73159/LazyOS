@@ -114,11 +114,12 @@ export fn interruptHandler(frame: *InterruptFrame, simd_state: *align(16) SIMD_S
     }
 }
 
-fn handleError(frame: *InterruptFrame) noreturn {
+fn handleError(frame: *InterruptFrame) void {
     log.debug("Unhandled error", .{});
     const exception: Exception = @enumFromInt(frame.interrupt_number);
     if (frame.cs == @intFromEnum(gdt.Segment.user_code)) {
         if (console.serial) |writer| {
+            // always run this so we can see what happened in the host log (even if the user process handles it)
             writer.print("\x1b[97;41m", .{}) catch {};
             writer.print("!!! UNHANDLED USER EXCEPTION !!!\n", .{}) catch {};
             writer.print("Unhandled exception {d} {s}\n", .{ frame.interrupt_number, @tagName(exception) }) catch {};
@@ -141,9 +142,33 @@ fn handleError(frame: *InterruptFrame) noreturn {
             }
 
             writer.print("\x1b[0m", .{}) catch {};
-
-            scheduler.taskExit(255); // 255 means crash due to exception
         }
+
+        const sigs = root.proc.signals.sigs;
+        const sig: u8 = switch (exception) {
+            .division_by_zero, .x87_floating_point, .simd_floating_point => sigs.SIGFPE,
+            .invalid_opcode => sigs.SIGILL,
+            .debug, .breakpoint => sigs.SIGTRAP,
+            .alignment_check => sigs.SIGBUS,
+            else => sigs.SIGSEGV,
+        };
+
+        const process = scheduler.getCurrentProcess().?;
+        const index: u6 = @intCast(sig - 1);
+        const bit = @as(u64, 1) << index;
+
+        const blocked = (process.blocked_signals & bit) != 0;
+        const ignored = process.signal_actions[index].handler == 1;
+
+        if (blocked or ignored) {
+            scheduler.taskExit(.{ .signal = sig });
+        }
+
+        if (!scheduler.queueSignal(scheduler.currentTask(), sig)) {
+            scheduler.taskExit(.{ .signal = sig });
+        }
+
+        return; // Common interrupt return delivers the signal.
     }
 
     // hard crash if error happens in kernel

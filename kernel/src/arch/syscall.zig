@@ -10,6 +10,7 @@ const errno = @import("syscall/errno.zig");
 const sysvfs = @import("syscall/vfs.zig");
 const sysmem = @import("syscall/memory.zig");
 const syssig = @import("syscall/signals.zig");
+const sysproc = @import("syscall/process.zig");
 pub const SyscallFrame = root.arch.registers.SyscallFrame;
 
 const log = std.log.scoped(._syscall);
@@ -26,6 +27,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         0 => sysvfs.read(frame, &restartable),
         1 => sysvfs.write(frame),
         2 => sysvfs.open(frame),
+        257 => sysvfs.openat(frame), // openat — needs real impl for stack traces
         3 => sysvfs.close(frame),
         4 => sysvfs.lstat(frame), // TODO: when we add symlink support we need this function to be a new function that will follow the finall symlink
         5 => sysvfs.fstat(frame),
@@ -61,8 +63,9 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         200 => @as(i64, 0), // tkill — send signal to thread, stub ok
         310 => @as(i64, 0), // process_vm_readv — read another process memory, stub ok
         26 => @as(i64, 0), // msync — sync memory to file, stub ok
-        257 => sysvfs.openat(frame), // openat — needs real impl for stack traces
         else => errno.ENOSYS,
+
+        57 => sysproc.fork(frame, simd),
     };
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);
@@ -100,8 +103,7 @@ fn sys_arch_prctl(frame: *SyscallFrame) i64 {
 fn sys_exit(frame: *SyscallFrame) i64 {
     const code = frame.rdi;
 
-    scheduler.taskExit(code);
-    return code;
+    scheduler.taskExit(.{ .exit = @truncate(code) });
 }
 
 pub fn init() void {
@@ -129,8 +131,7 @@ pub fn init() void {
 }
 
 fn sys_exit_group(frame: *SyscallFrame) i64 {
-    scheduler.taskExit(frame.rdi);
-    unreachable;
+    scheduler.taskExit(.{ .exit = @truncate(frame.rdi) });
 }
 
 extern fn syscallEntry() callconv(.naked) noreturn;

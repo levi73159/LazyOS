@@ -251,7 +251,24 @@ pub fn pageFaultHandler(frame: *arch.registers.InterruptFrame, _: @import("irq.z
     console.printB("\x1b[0m", .{});
 
     if (error_code.user) {
-        root.proc.scheduler.taskExit(255);
+        const sig = root.proc.signals.sigs.SIGSEGV;
+        const scheduler = root.proc.scheduler;
+        const process = scheduler.getCurrentProcess().?;
+        const index: u6 = @intCast(sig - 1);
+        const bit = @as(u64, 1) << index;
+
+        const blocked = (process.blocked_signals & bit) != 0;
+        const ignored = process.signal_actions[index].handler == 1;
+
+        if (blocked or ignored) {
+            scheduler.taskExit(.{ .signal = sig });
+        }
+
+        if (!scheduler.queueSignal(scheduler.currentTask(), sig)) {
+            scheduler.taskExit(.{ .signal = sig });
+        }
+
+        return; // Common interrupt return delivers the signal.
     } else {
         console.printB("Rebooting...\n", .{});
         acpi.reboot();

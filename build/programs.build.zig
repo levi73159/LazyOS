@@ -5,6 +5,7 @@ const Options = @import("Options.build.zig");
 
 pub const Programs = struct {
     step: *std.Build.Step,
+    check: *std.Build.Step,
     dir: std.Build.LazyPath,
 };
 
@@ -32,6 +33,12 @@ pub fn make(b: *std.Build, opts: Options) Programs {
     });
 
     const shell_exe = shell_dep.artifact("shell");
+    const shell_check = b.addExecutable(.{
+        .name = "shell-check",
+        .root_module = shell_exe.root_module,
+        .linkage = .static,
+    });
+    shell_check.pie = false;
     const install_shell = b.addInstallArtifact(shell_exe, .{ .dest_dir = .{ .override = .{ .custom = rel_path } } });
     install_shell.step.dependOn(&shell_exe.step);
     step.dependOn(&install_shell.step);
@@ -41,6 +48,7 @@ pub fn make(b: *std.Build, opts: Options) Programs {
 
     return .{
         .step = step,
+        .check = &shell_check.step,
         .dir = b.path("zig-out/" ++ rel_path),
     };
 }
