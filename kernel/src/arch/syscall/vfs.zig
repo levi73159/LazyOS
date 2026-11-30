@@ -130,7 +130,7 @@ pub fn preadv(_: *SyscallFrame) i64 {
     return errno.ESPIPE;
 }
 
-pub fn readv(frame: *SyscallFrame) i64 {
+pub fn readv(frame: *SyscallFrame, restartable: *bool) i64 {
     const fd = frame.rdi;
 
     const count = frame.rdx;
@@ -157,6 +157,10 @@ pub fn readv(frame: *SyscallFrame) i64 {
     const total = file.readv(iov[0..count]) catch |err| {
         if (err == error.PermissionDenied) {
             return errno.EACCES;
+        }
+        if (err == error.RestartableInterrupted) {
+            restartable.* = true;
+            return errno.EINTR;
         }
         log.err("Failed to read from file {d}: {s}", .{ fd, @errorName(err) });
         return errno.EIO;

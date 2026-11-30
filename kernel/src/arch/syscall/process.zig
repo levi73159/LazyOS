@@ -13,6 +13,7 @@ const log = std.log.scoped(._sysproc);
 
 // basic eager copy of fork, will be upgraded in the far far future to a copy on write implementation
 pub fn fork(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
+    log.info("FORK YOU", .{});
     const current = scheduler.getCurrentTask();
 
     const child = scheduler.copyProcess(current, frame, simd) catch |err|
@@ -21,6 +22,7 @@ pub fn fork(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
 }
 
 pub fn wait4(frame: *SyscallFrame) i64 {
+    log.info("waiting...", .{});
     const pid: i32 = @bitCast(@as(u32, @truncate(frame.rdi)));
     const status_addr = frame.rsi;
     const options = frame.rdx;
@@ -88,6 +90,7 @@ pub fn wait4(frame: *SyscallFrame) i64 {
 }
 
 pub fn execve(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
+    log.info("executing new process", .{});
     const path_addr = frame.rdi;
     const argv_addr = frame.rsi; // null terminated array of arg pointers
     const envp_addr = frame.rdx; // null terminated array of env pointers

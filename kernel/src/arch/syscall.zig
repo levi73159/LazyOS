@@ -33,7 +33,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         5 => sysvfs.fstat(frame),
         6 => sysvfs.lstat(frame),
         16 => sysvfs.ioctl(frame),
-        19 => sysvfs.readv(frame),
+        19 => sysvfs.readv(frame, &restartable),
         20 => sysvfs.writev(frame),
         79 => sysvfs.getcwd(frame),
         80 => sysvfs.chdir(frame),

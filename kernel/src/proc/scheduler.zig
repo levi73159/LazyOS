@@ -675,6 +675,10 @@ pub fn waitForTaskToExit(id: u32) u64 {
     const saved_flags = io.disableInterrupts();
     defer io.restoreFlags(saved_flags);
 
+    const old_foreground = root.dev.tty0.get().foreground_task;
+    root.dev.tty0.get().foreground_task = id;
+    defer root.dev.tty0.get().foreground_task = old_foreground;
+
     // Check the exit state and register the waiter with interrupts disabled.
     while (true) {
         if (getTask(id)) |task| {

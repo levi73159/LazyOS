@@ -15,7 +15,7 @@ pub const Shell = struct {
 pub fn run(shell: *const Shell, cmd: []const u8, args: []const []const u8) !void {
     inline for (std.meta.fields(@TypeOf(shell_builtins))) |field| {
         if (std.mem.eql(u8, field.name, cmd)) {
-            return @field(shell_builtins, field.name)(shell, args);
+            return @field(shell_builtins, field.name)(shell, args[1..]);
         }
     } else {
         return error.CommandNotFound;
