@@ -491,6 +491,71 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     return child_task.id;
 }
 
+pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []const u8) !struct { arch.registers.Frame, arch.isr.SIMD_STATE } {
+    if (envp.len != 0) {
+        log.warn("execve: envp is not supported yet, ignoring", .{});
+    }
+    const allocator = heap.allocator();
+
+    const process = getCurrentProcess() orelse return error.ProcessNotFound;
+
+    const data = try file.readAlloc(allocator);
+    defer allocator.free(data);
+
+    const new_process = try allocator.create(Process);
+    errdefer allocator.destroy(new_process);
+    new_process.* = try Process.loadElf(data, allocator, args, .{ .path = process.cwd.path, .fs = process.cwd.fs }); // TODO: allow loadElf to take a env
+    errdefer new_process.deinit(allocator);
+
+    const flags = io.disableInterrupts();
+    defer io.restoreFlags(flags);
+
+    const task = getCurrentTask();
+    task.process = new_process;
+
+    new_process.fd_table = process.fd_table;
+    process.fd_table = .empty(); // clear the old fd_table so it doesn't get freed
+
+    for (new_process.fd_table.table, 0..) |entry, fd| {
+        if (entry) |f| {
+            if (f.flags.close_on_exec) {
+                new_process.fd_table.freeHandle(@intCast(fd));
+            }
+        }
+    }
+
+    new_process.pending_signals = process.pending_signals;
+    new_process.blocked_signals = process.blocked_signals;
+    for (process.signal_actions, 0..) |action, i| {
+        if (action.handler == 1) { // perseve SIG_IGN
+            new_process.signal_actions[i] = action;
+        }
+    }
+
+    new_process.vmem.switchTo();
+
+    task.fs_base = new_process.tcb_base;
+    msr.write(msr.MSR_FSBASE, new_process.tcb_base);
+
+    const frame = arch.registers.InterruptFrame{
+        .cs = @intFromEnum(gdt.Segment.user_code),
+        .ss = @intFromEnum(gdt.Segment.user_data),
+        .ds = @intFromEnum(gdt.Segment.user_data),
+        .rflags = 0x202, // IF=1 so interrupts still fire
+        .rip = new_process.entry,
+        .rsp = new_process.stack_top,
+        .rbp = 0,
+    };
+
+    task.registers = frame;
+    task.simd = comptime initialSimdState();
+
+    process.deinit(allocator);
+    allocator.destroy(process);
+
+    return .{ frame.toFrame(), task.simd };
+}
+
 /// NOTE: also sets id
 fn appendTask(task: *Task) void {
     if (task_list) |list| {

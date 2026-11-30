@@ -5,7 +5,7 @@ const root = @import("root");
 const scheduler = root.proc.scheduler;
 const console = root.console;
 const File = root.fs.File;
-const errno = @import("syscall/errno.zig");
+pub const errno = @import("syscall/errno.zig");
 
 const sysvfs = @import("syscall/vfs.zig");
 const sysmem = @import("syscall/memory.zig");
@@ -67,6 +67,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
 
         57 => sysproc.fork(frame, simd),
         61 => sysproc.wait4(frame),
+        59 => sysproc.execve(frame, simd),
     };
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);

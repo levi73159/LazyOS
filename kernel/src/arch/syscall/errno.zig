@@ -1,5 +1,21 @@
 pub const SUCCESS: i64 = 0;
 
+/// Convert internal errors to negative Linux errno values.
+pub fn convertErrorToErrno(err: anyerror) i64 {
+    return switch (err) {
+        error.OutOfMemory => ENOMEM,
+        error.FileNotFound => ENOENT,
+        error.PermissionDenied => EACCES,
+        error.NotDirectory => ENOTDIR,
+        error.InvalidFileDescriptor, error.BadFileHandle => EBADF,
+        error.InvalidArgument, error.InvalidWorkingDirectory, error.InvalidPath => EINVAL,
+        error.NotImplemented, error.UnsupportedHugePage, error.UnsupportedSupervisorMapping => ENOSYS,
+        error.Overflow => EOVERFLOW,
+        error.Interrupted => EINTR,
+        else => EIO,
+    };
+}
+
 pub const EPERM: i64 = -1;
 pub const ENOENT: i64 = -2;
 pub const ESRCH: i64 = -3;

@@ -10,16 +10,6 @@ const safety = root.safety;
 
 const log = std.log.scoped(._sysvfs);
 
-// check these things:
-// - is in user space
-// - don't overflow
-// - everypage is useraccess
-// - access is equal to page access (write for sys_read)
-// returns true for valid
-// false for invalid
-const MAX_IOVECS = 1024;
-const MAX_PATH = 4096;
-
 const LinuxStat = extern struct {
     st_dev: u64,
     st_ino: u64,
@@ -89,45 +79,11 @@ comptime {
 }
 
 const validateUserRange = safety.validateUserRange;
+const copyNTArray = safety.copyNTArray;
+const copyUserIovecs = safety.copyUserIovecs;
 
-// Copy only checked bytes; a terminator may occur before an unmapped page.
-fn copyUserPath(addr: usize, buffer: []u8) error{ InvalidAddress, NameTooLong }![]const u8 {
-    var copied: usize = 0;
-    while (copied < buffer.len) {
-        const current = std.math.add(usize, addr, copied) catch return error.InvalidAddress;
-        const count = @min(buffer.len - copied, root.PAGE_SIZE - current % root.PAGE_SIZE);
-
-        if (!validateUserRange(current, count, .read)) return error.InvalidAddress;
-
-        const source: [*]const u8 = @ptrFromInt(current);
-        // OPTIMIZE: may be faster if we use @memcpy and std.mem.indexOfScalar here
-        for (source[0..count]) |byte| {
-            if (byte == 0) return buffer[0..copied];
-            buffer[copied] = byte;
-            copied += 1;
-        }
-    }
-    return error.NameTooLong;
-}
-
-fn copyUserIovecs(addr: usize, count: usize, access: safety.UserAccess, buffer: []File.iovec) i64 {
-    // Bounds the multiplication and kernel stack usage before accessing memory.
-    if (count > MAX_IOVECS or count > buffer.len) return errno.EINVAL;
-    if (count == 0) return 0;
-    const size = count * @sizeOf(File.iovec);
-    if (!validateUserRange(addr, size, .read)) return errno.EFAULT;
-    const source: [*]const u8 = @ptrFromInt(addr);
-
-    @memcpy(std.mem.sliceAsBytes(buffer[0..count]), source[0..size]);
-
-    var total: usize = 0;
-    for (buffer[0..count]) |vec| {
-        if (vec.len > @as(usize, std.math.maxInt(isize)) - total) return errno.EINVAL;
-        total += vec.len;
-        if (!validateUserRange(vec.base, vec.len, access)) return errno.EFAULT;
-    }
-    return 0;
-}
+const MAX_PATH = safety.MAX_PATH;
+const MAX_IOVECS = safety.MAX_IOVECS;
 
 pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
     const fd = frame.rdi;
@@ -193,7 +149,7 @@ pub fn readv(frame: *SyscallFrame) i64 {
 
     if (!file.handle.flags.readable) return errno.EACCES;
 
-    var iov: [MAX_IOVECS]File.iovec = undefined;
+    var iov: [safety.MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .write, &iov);
 
     if (status != 0) return status;
@@ -212,8 +168,8 @@ pub fn readv(frame: *SyscallFrame) i64 {
 // TODO: impl this
 pub fn openat(frame: *SyscallFrame) i64 {
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyUserPath(frame.rsi, &path_buffer) catch |err| {
-        return if (err == error.NameTooLong) errno.ENAMETOOLONG else errno.EFAULT;
+    const path = copyNTArray(u8, frame.rsi, &path_buffer) catch |err| {
+        return if (err == error.TooManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
     log.warn("openat: path={s}", .{path});
     return errno.ENOENT;
@@ -322,8 +278,8 @@ pub const O_ACCMODE = 3;
 
 pub fn open(frame: *SyscallFrame) i64 {
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyUserPath(frame.rdi, &path_buffer) catch |err| {
-        return if (err == error.NameTooLong) errno.ENAMETOOLONG else errno.EFAULT;
+    const path = copyNTArray(u8, frame.rdi, &path_buffer) catch |err| {
+        return if (err == error.TooManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
 
     const process = scheduler.getCurrentProcess() orelse {
@@ -424,16 +380,13 @@ pub fn fstat(frame: *SyscallFrame) i64 {
 
 pub fn lstat(frame: *SyscallFrame) i64 {
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyUserPath(frame.rdi, &path_buffer) catch |err| {
-        return if (err == error.NameTooLong)
-            errno.ENAMETOOLONG
-        else
-            errno.EFAULT;
+    const path = copyNTArray(u8, frame.rdi, &path_buffer) catch |err| {
+        return if (err == error.TooManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
 
     const addr = frame.rsi;
 
-    const meta = root.fs.FileSystem.getGlobal().stat(path) catch |err| return convertErrorToErrno(err);
+    const meta = root.fs.FileSystem.getGlobal().stat(path) catch |err| return errno.convertErrorToErrno(err);
 
     if (!validateUserRange(addr, @sizeOf(LinuxStat), .write)) {
         return errno.EFAULT;
@@ -472,11 +425,8 @@ pub fn getcwd(frame: *SyscallFrame) i64 {
 
 pub fn chdir(frame: *SyscallFrame) i64 {
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyUserPath(frame.rdi, &path_buffer) catch |err| {
-        return if (err == error.NameTooLong)
-            errno.ENAMETOOLONG
-        else
-            errno.EFAULT;
+    const path = copyNTArray(u8, frame.rdi, &path_buffer) catch |err| {
+        return if (err == error.TooManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
 
     if (path.len == 0) {
@@ -681,8 +631,8 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
     };
 
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyUserPath(user_path, &path_buffer) catch |err| {
-        return if (err == error.NameTooLong) errno.ENAMETOOLONG else errno.EFAULT;
+    const path = copyNTArray(u8, user_path, &path_buffer) catch |err| {
+        return if (err == error.ToManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
 
     if (!validateUserRange(statbuf, @sizeOf(LinuxStat), .write)) {
@@ -704,18 +654,18 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
     const meta = blk: {
         if (flags & std.os.linux.AT.EMPTY_PATH != 0 and path.len == 0) {
             const dir_handle = getDirHandle(process, dirfd) catch |err| {
-                return convertErrorToErrno(err);
+                return errno.convertErrorToErrno(err);
             };
             break :blk dir_handle.metadata;
         }
 
         if (path[0] == '/') {
             // abs path ignore dirfd
-            break :blk root.fs.FileSystem.getGlobal().stat(path) catch |err| return convertErrorToErrno(err);
+            break :blk root.fs.FileSystem.getGlobal().stat(path) catch |err| return errno.convertErrorToErrno(err);
         } else {
             // relative path, use dirfd
             if (dirfd == std.os.linux.AT.FDCWD) {
-                break :blk root.fs.FileSystem.getGlobal().statFrom(&process.cwd.handle, path) catch |err| return convertErrorToErrno(err);
+                break :blk root.fs.FileSystem.getGlobal().statFrom(&process.cwd.handle, path) catch |err| return errno.convertErrorToErrno(err);
             }
 
             if (dirfd < 0) return errno.EBADF;
@@ -726,7 +676,7 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
 
             if (dir.handle.metadata.kind != .directory) return errno.ENOTDIR;
 
-            break :blk root.fs.FileSystem.getGlobal().statFrom(&dir.handle, path) catch |err| return convertErrorToErrno(err);
+            break :blk root.fs.FileSystem.getGlobal().statFrom(&dir.handle, path) catch |err| return errno.convertErrorToErrno(err);
         }
     };
 
@@ -736,21 +686,4 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
     @memcpy(dest[0..@sizeOf(LinuxStat)], std.mem.asBytes(&result));
 
     return 0;
-}
-
-pub fn convertErrorToErrno(err: anyerror) i64 {
-    return switch (err) {
-        error.OutOfMemory => errno.ENOMEM,
-        error.FileNotFound => errno.ENOENT,
-        error.PermissionDenied => errno.EACCES,
-        error.NotDirectory => errno.ENOTDIR,
-        error.NotImplemented => errno.ENOSYS,
-        error.InvalidFileDescriptor, error.BadFileHandle => errno.EBADF,
-        error.InvalidWorkingDirectory => errno.EINVAL,
-        error.Overflow => errno.EOVERFLOW,
-        error.Interrupted => errno.EINTR,
-        error.InvalidPath => errno.EINVAL,
-        error.InvalidArgument => errno.EINVAL,
-        else => errno.EIO,
-    };
 }

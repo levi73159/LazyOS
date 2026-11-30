@@ -11,25 +11,12 @@ const SIMD_PTR = root.arch.isr.SIMD_PTR;
 
 const log = std.log.scoped(._sysproc);
 
-pub fn convertErrorToErrno(err: anyerror) i64 {
-    return switch (err) {
-        error.OutOfMemory => errno.ENOMEM,
-        error.InvalidArgument, error.InvalidWorkingDirectory, error.InvalidPath => errno.EINVAL,
-        error.FileNotFound => errno.ENOENT,
-        error.PermissionDenied => errno.EACCES,
-        error.NotDirectory => errno.ENOTDIR,
-        error.BadFileHandle, error.InvalidFileDescriptor => errno.EBADF,
-        error.NotImplemented, error.UnsupportedHugePage, error.UnsupportedSupervisorMapping => errno.ENOSYS,
-        else => errno.EIO,
-    };
-}
-
 // basic eager copy of fork, will be upgraded in the far far future to a copy on write implementation
 pub fn fork(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
     const current = scheduler.getCurrentTask();
 
     const child = scheduler.copyProcess(current, frame, simd) catch |err|
-        return convertErrorToErrno(err);
+        return errno.convertErrorToErrno(err);
     return @intCast(child);
 }
 
@@ -98,4 +85,92 @@ pub fn wait4(frame: *SyscallFrame) i64 {
     }
 
     return pid;
+}
+
+pub fn execve(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
+    const path_addr = frame.rdi;
+    const argv_addr = frame.rsi; // null terminated array of arg pointers
+    const envp_addr = frame.rdx; // null terminated array of env pointers
+
+    const MAX_ARGV = 256;
+    const MAX_ENVP = 256;
+
+    var path_buf: [safety.MAX_PATH]u8 = undefined;
+    const path = safety.copyNTArray(u8, path_addr, &path_buf) catch |err| switch (err) {
+        error.InvalidAddress => return errno.EFAULT,
+        error.TooManyElements => return errno.ENAMETOOLONG,
+    };
+
+    if (path.len == 0) {
+        log.err("execve: path is empty", .{});
+        return errno.ENOENT;
+    }
+
+    // argv and envp are arrays of pointers to null-terminated strings, we need to still copy those strings and verify strings
+    var argv_buf: [MAX_ARGV]usize = undefined;
+    const argv = safety.copyNTArray(usize, argv_addr, &argv_buf) catch |err| switch (err) {
+        error.InvalidAddress => return errno.EFAULT,
+        error.TooManyElements => return errno.E2BIG,
+    };
+
+    var envp_buf: [MAX_ENVP]usize = undefined;
+    const envp = safety.copyNTArray(usize, envp_addr, &envp_buf) catch |err| switch (err) {
+        error.InvalidAddress => return errno.EFAULT,
+        error.TooManyElements => return errno.E2BIG,
+    };
+
+    const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+
+    const fs = root.fs.FileSystem.getGlobal();
+    var file = fs.openFrom(&process.cwd.handle, path) catch |err| return errno.convertErrorToErrno(err);
+    defer file.close();
+
+    if (!file.handle.flags.executable) return errno.EACCES;
+
+    const allocator = root.heap.allocator();
+
+    // convert argv and envp to slices of strings so we can use them to pass into the new scheduler.execProcess
+    // get owned by the new process stack so we can free them after execve returns
+    var argv_strings = std.ArrayList([]const u8).initCapacity(allocator, argv.len) catch |err| return errno.convertErrorToErrno(err);
+    defer {
+        for (argv_strings.items) |s| allocator.free(s);
+        argv_strings.deinit(allocator);
+    }
+    var envp_strings = std.ArrayList([]const u8).initCapacity(allocator, envp.len) catch |err| return errno.convertErrorToErrno(err);
+    defer {
+        for (envp_strings.items) |s| allocator.free(s);
+        envp_strings.deinit(allocator);
+    }
+
+    var remaining: usize = 128 * 1024; // Combined argv/envp bytes, including NUL terminators.
+    var str_buf: [safety.MAX_PATH]u8 = undefined;
+    for (argv) |arg_ptr| {
+        const arg = safety.copyNTArray(u8, arg_ptr, &str_buf) catch |err| switch (err) {
+            error.InvalidAddress => return errno.EFAULT,
+            error.TooManyElements => return errno.E2BIG,
+        };
+
+        if (arg.len + 1 > remaining) return errno.E2BIG;
+        remaining -= arg.len + 1;
+        const copied_arg = allocator.dupe(u8, arg) catch |err| return errno.convertErrorToErrno(err);
+        argv_strings.appendAssumeCapacity(copied_arg);
+    }
+
+    for (envp) |env_ptr| {
+        const env = safety.copyNTArray(u8, env_ptr, &str_buf) catch |err| switch (err) {
+            error.InvalidAddress => return errno.EFAULT,
+            error.TooManyElements => return errno.E2BIG,
+        };
+
+        if (env.len + 1 > remaining) return errno.E2BIG;
+        remaining -= env.len + 1;
+        const copied_env = allocator.dupe(u8, env) catch |err| return errno.convertErrorToErrno(err);
+        envp_strings.appendAssumeCapacity(copied_env);
+    }
+
+    const new_frame, const new_simd = scheduler.execProcess(&file, argv_strings.items, envp_strings.items) catch |err| return errno.convertErrorToErrno(err);
+
+    frame.setFrame(&new_frame);
+    simd.* = new_simd;
+    return @bitCast(frame.rax);
 }

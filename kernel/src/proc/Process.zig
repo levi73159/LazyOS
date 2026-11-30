@@ -36,7 +36,12 @@ const Tcb = extern struct {
 
 pub const OpenFile = struct {
     shared: *SharedFile,
-    flags: u32 = 0, // descriptor flags (O_CLOEXEC, etc)
+    flags: AttrFlags = .{}, // descriptor flags (O_CLOEXEC, etc)
+};
+
+pub const AttrFlags = packed struct(u32) {
+    close_on_exec: bool = false,
+    __unused: u31 = 0,
 };
 
 pub const SharedFile = struct {
@@ -148,10 +153,18 @@ pub const FdTable = struct {
 
     // returns zero if no flags set or if fd is invalid/unused
     pub fn getFlags(self: *FdTable, fd: u8) u32 {
-        return if (self.table[fd]) |f| f.flags else 0;
+        return if (self.table[fd]) |f| @bitCast(f.flags) else 0;
+    }
+
+    pub fn getFlags2(self: *FdTable, fd: u8) ?AttrFlags {
+        return if (self.table[fd]) |f| f.flags else null;
     }
 
     pub fn setFlags(self: *FdTable, fd: u8, flags: u32) void {
+        if (self.table[fd]) |*f| f.flags = @bitCast(flags);
+    }
+
+    pub fn setFlags2(self: *FdTable, fd: u8, flags: AttrFlags) void {
         if (self.table[fd]) |*f| f.flags = flags;
     }
 
@@ -208,6 +221,9 @@ pub fn updateCWD(self: *Self, allocator: std.mem.Allocator, new: []const u8) !vo
     return self.cwd.updateCWD(allocator, new);
 }
 
+/// Borrows data for this call only; ownership stays with the caller.
+/// ELF segments and TLS are copied into separately owned process memory.
+/// The caller may free data after this function returns, on success or failure.
 pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []const u8, cwd: struct { fs: *FS.AnyFs, path: []const u8 }) !Self {
     log.debug("Loading, elf", .{});
     var reader: std.Io.Reader = std.Io.Reader.fixed(data);
