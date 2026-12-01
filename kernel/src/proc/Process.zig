@@ -224,7 +224,7 @@ pub fn updateCWD(self: *Self, allocator: std.mem.Allocator, new: []const u8) !vo
 /// Borrows data for this call only; ownership stays with the caller.
 /// ELF segments and TLS are copied into separately owned process memory.
 /// The caller may free data after this function returns, on success or failure.
-pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []const u8, cwd: struct { fs: *FS.AnyFs, path: []const u8 }) !Self {
+pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []const u8, env: []const []const u8, cwd: struct { fs: *FS.AnyFs, path: []const u8 }) !Self {
     log.debug("Loading, elf", .{});
     var reader: std.Io.Reader = std.Io.Reader.fixed(data);
     const header = try elf.Header.read(&reader);
@@ -317,7 +317,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
         .phent = header.phentsize,
         .phnum = header.phnum,
         .interp_base = 0,
-    }, allocator, args);
+    }, allocator, args, env);
 
     // we need to align the end address to a page boundary
     // then we add one page since we will use the first page as a guard page
@@ -509,7 +509,7 @@ pub const ElfInfo = struct {
     entry: u64,
 };
 
-fn loadStack(stack_phys: usize, info: ElfInfo, alloactor: std.mem.Allocator, args: []const []const u8) usize {
+fn loadStack(stack_phys: usize, info: ElfInfo, alloactor: std.mem.Allocator, args: []const []const u8, env: []const []const u8) usize {
     const hhdm_base: usize = bootinfo.toVirtualHHDM(stack_phys);
     const hhdm_top: usize = hhdm_base + USER_STACK_SIZE - 0x1000;
 
@@ -552,16 +552,26 @@ fn loadStack(stack_phys: usize, info: ElfInfo, alloactor: std.mem.Allocator, arg
     const argv = alloactor.alloc(u64, args.len) catch @panic("OOM");
     defer alloactor.free(argv);
 
+    const env_addrs = alloactor.alloc(u64, env.len) catch @panic("OOM");
+    defer alloactor.free(env_addrs);
+
     for (args, 0..) |arg, i| {
         pushBytes(&sp, "\x00");
         pushBytes(&sp, arg);
         argv[i] = toUser(hhdm_top, sp);
     }
+
+    for (env, 0..) |env_var, i| {
+        pushBytes(&sp, "\x00");
+        pushBytes(&sp, env_var);
+        env_addrs[i] = toUser(hhdm_top, sp);
+    }
+
     sp &= ~@as(usize, 0xF); // align to 16
 
     // Your auxiliary vector has 15 pairs = 30 words.
     // Also account for argc, argv pointers, and two terminators.
-    const startup_words = 30 + args.len + 3;
+    const startup_words = 30 + args.len + env.len + 3;
     if (startup_words % 2 != 0) {
         sp -= 8;
     }
@@ -601,12 +611,19 @@ fn loadStack(stack_phys: usize, info: ElfInfo, alloactor: std.mem.Allocator, arg
     pushU64(&sp, AT_PAGESZ);
 
     pushU64(&sp, 0); // envp NULL terminator
+
+    var env_i: usize = env_addrs.len;
+    while (env_i > 0) {
+        env_i -= 1;
+        pushU64(&sp, env_addrs[env_i]);
+    }
+
     pushU64(&sp, 0); // argv term
 
-    var i: usize = args.len;
-    while (i > 0) {
-        i -= 1;
-        pushU64(&sp, argv[i]);
+    var arg_i: usize = argv.len;
+    while (arg_i > 0) {
+        arg_i -= 1;
+        pushU64(&sp, argv[arg_i]);
     }
     pushU64(&sp, args.len); // argc = 0
 

@@ -492,9 +492,6 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
 }
 
 pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []const u8) !struct { arch.registers.Frame, arch.isr.SIMD_STATE } {
-    if (envp.len != 0) {
-        log.warn("execve: envp is not supported yet, ignoring", .{});
-    }
     const allocator = heap.allocator();
 
     const process = getCurrentProcess() orelse return error.ProcessNotFound;
@@ -504,7 +501,7 @@ pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const new_process = try allocator.create(Process);
     errdefer allocator.destroy(new_process);
-    new_process.* = try Process.loadElf(data, allocator, args, .{ .path = process.cwd.path, .fs = process.cwd.fs }); // TODO: allow loadElf to take a env
+    new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs }); // TODO: allow loadElf to take a env
     errdefer new_process.deinit(allocator);
 
     const flags = io.disableInterrupts();

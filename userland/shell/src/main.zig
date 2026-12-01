@@ -16,6 +16,12 @@ pub fn main(init: std.process.Init) !void {
     const stdin = &reader.interface;
     const stdout = &writer.interface;
 
+    std.log.info("Welcome to lazy os!", .{});
+    var env_it = init.environ_map.iterator();
+    while (env_it.next()) |entry| {
+        std.debug.print("ENV: {s}={s}\n", .{ entry.key_ptr.*, entry.value_ptr.* });
+    }
+
     while (true) {
         const prompt = " : (USER SHELL) > ";
         const read = std.process.currentPath(init.io, &cwd_buf) catch |err| {
@@ -80,7 +86,12 @@ pub fn main(init: std.process.Init) !void {
         const allocator = arena.allocator();
         const argv = try allocator.allocSentinel(?[*:0]const u8, list.items.len, null);
         for (list.items, 0..) |arg, i| argv[i] = (try allocator.dupeZ(u8, arg)).ptr;
-        const envp = [_:null]?[*:0]const u8{};
+        const envp = [_:null]?[*:0]const u8{
+            "PATH=/bin",
+            "NAME=LazyOS",
+            "HOST=QEMU",
+            "TEST=1",
+        };
 
         const pid = linux.fork();
         const fork_error = std.posix.errno(pid);
