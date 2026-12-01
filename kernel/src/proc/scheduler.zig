@@ -501,7 +501,7 @@ pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const new_process = try allocator.create(Process);
     errdefer allocator.destroy(new_process);
-    new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs }); // TODO: allow loadElf to take a env
+    new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
     errdefer new_process.deinit(allocator);
 
     const flags = io.disableInterrupts();
