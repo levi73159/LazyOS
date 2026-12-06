@@ -80,50 +80,28 @@ pub fn main(init: std.process.Init) !void {
             }
         }
 
-        // FIX: this is a temporary solution right now, (ai gen to get it up and running) later we need to at pipe2 so we can use the higher zig api
-        var arena = std.heap.ArenaAllocator.init(init.gpa);
-        defer arena.deinit();
-        const allocator = arena.allocator();
-        const argv = try allocator.allocSentinel(?[*:0]const u8, list.items.len, null);
-        for (list.items, 0..) |arg, i| argv[i] = (try allocator.dupeZ(u8, arg)).ptr;
-        const envp = [_:null]?[*:0]const u8{
-            "PATH=/bin",
-            "NAME=LazyOS",
-            "HOST=QEMU",
-            "TEST=1",
+        var child = try std.process.spawn(init.io, .{
+            .argv = list.items,
+        });
+
+        const term = child.wait(init.io) catch |err| {
+            std.log.err("Failed to wait for child process: {any}", .{err});
+            return error.IOError;
         };
 
-        const pid = linux.fork();
-        const fork_error = std.posix.errno(pid);
-        if (fork_error != .SUCCESS) {
-            std.log.err("Failed to fork: {t}", .{fork_error});
-            continue;
-        }
-        if (pid == 0) {
-            const exec_error = std.posix.errno(linux.execve(argv[0].?, argv.ptr, &envp));
-            std.log.err("Failed to execute {s}: {t}", .{ resolved_path, exec_error });
-            linux.exit(if (exec_error == .NOENT) 127 else 126);
-        }
-
-        var status: u32 = 0;
-        const waited = while (true) {
-            const wait_error = std.posix.errno(linux.wait4(@intCast(pid), &status, 0, null));
-            if (wait_error == .INTR) continue;
-            if (wait_error != .SUCCESS) {
-                std.log.err("Failed to wait for child process: {t}", .{wait_error});
-                break false;
-            }
-            break true;
-        };
-        if (!waited) continue;
-
-        if (linux.W.IFEXITED(status)) {
-            if (status != 0)
-                try stdout.print("Process exited with code: {d}\n", .{linux.W.EXITSTATUS(status)});
-        } else if (linux.W.IFSIGNALED(status)) {
-            try stdout.print("Process terminated by signal: {d}\n", .{@intFromEnum(linux.W.TERMSIG(status))});
-        } else {
-            try stdout.print("Process exited with unknown status: {d}\n", .{status});
+        switch (term) {
+            .exited => |code| if (code != 0) {
+                std.log.err("Child process exited with code {d}", .{code});
+            },
+            .signal => |sig| {
+                std.log.err("Child process terminated by signal {d}", .{sig});
+            },
+            .stopped => |sig| {
+                std.log.err("Child process stopped by signal {d}", .{sig});
+            },
+            .unknown => {
+                std.log.err("Child process terminated with unknown status", .{});
+            },
         }
     }
 }
