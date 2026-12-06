@@ -279,6 +279,8 @@ pub const O_RDONLY = 0;
 pub const O_WRONLY = 1;
 pub const O_RDWR = 2;
 pub const O_ACCMODE = 3;
+pub const O_NONBLOCK: u32 = 1 << 11; // 0x800
+pub const O_CLOEXEC: u32 = 1 << 19; // 0x80000
 
 pub fn open(frame: *SyscallFrame) i64 {
     var path_buffer: [MAX_PATH]u8 = undefined;
@@ -688,6 +690,78 @@ pub fn newfstatat(frame: *SyscallFrame) i64 {
 
     const dest: [*]u8 = @ptrFromInt(statbuf);
     @memcpy(dest[0..@sizeOf(LinuxStat)], std.mem.asBytes(&result));
+
+    return 0;
+}
+
+pub fn pipe(frame: *SyscallFrame) i64 {
+    return genericPipe(frame.rdi, 0);
+}
+
+pub fn pipe2(frame: *SyscallFrame) i64 {
+    return genericPipe(frame.rdi, @intCast(frame.rsi));
+}
+
+// We have genericPipe to avoid code duplication between pipe and pipe2
+fn genericPipe(fd_addr: usize, flags: u32) i64 {
+    if (!validateUserRange(fd_addr, 2 * @sizeOf(i32), .write)) {
+        log.err("FD addr for pipe is invalid: {x}, size: {d}", .{ fd_addr, 2 * @sizeOf(i32) });
+        return errno.EFAULT;
+    }
+
+    const allowed_flags: u32 = O_CLOEXEC | O_NONBLOCK;
+    if (flags & ~allowed_flags != 0) {
+        log.err("pipe2: unsupported flags: {x}", .{flags});
+        return errno.EINVAL;
+    }
+
+    const process = scheduler.getCurrentProcess() orelse {
+        @branchHint(.cold);
+        log.err("No current process", .{});
+        return errno.EAGAIN;
+    };
+
+    const allocator = root.heap.allocator();
+    const pip = allocator.create(root.fs.Pipe) catch |err| {
+        log.err("Failed to allocate pipe: {s}", .{@errorName(err)});
+        return errno.ENOMEM;
+    };
+    pip.* = .{};
+
+    var read_file, var write_file = pip.open(allocator) catch |err| {
+        log.err("Failed to open pipe ends: {s}", .{@errorName(err)});
+        allocator.destroy(pip);
+        return errno.ENOMEM;
+    };
+
+    if (flags & O_NONBLOCK != 0) {
+        read_file.handle.flags.nonblocking = true;
+        write_file.handle.flags.nonblocking = true;
+    }
+
+    const read_fd = process.fd_table.allocAndSet(read_file) orelse {
+        log.err("Failed to allocate read end of pipe", .{});
+        read_file.close();
+        write_file.close();
+        // no need to destory pip, as close will free it if both ends are closed
+        return errno.EMFILE; // Too many open files
+    };
+
+    const write_fd = process.fd_table.allocAndSet(write_file) orelse {
+        log.err("Failed to allocate write end of pipe", .{});
+        read_file.close();
+        write_file.close();
+        return errno.EMFILE; // Too many open files
+    };
+
+    if (flags & O_CLOEXEC != 0) {
+        process.fd_table.setFlags(read_fd, std.os.linux.FD_CLOEXEC);
+        process.fd_table.setFlags(write_fd, std.os.linux.FD_CLOEXEC);
+    }
+
+    const dest: [*]align(1) i32 = @ptrFromInt(fd_addr);
+    dest[0] = @intCast(read_fd);
+    dest[1] = @intCast(write_fd);
 
     return 0;
 }

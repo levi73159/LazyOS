@@ -27,7 +27,6 @@ write_open: bool = false,
 // I don't know if it will be smart to keep track of our pipe ends in our Pipe struct
 // we already have keep track of it some what via File since our File.private is our PipeEnd
 // ends: [2]?*PipeEnd
-
 pub fn openWriteEnd(self: *Self, allocator: Allocator) !*PipeEnd {
     if (self.write_open) return error.AlreadyOpen;
 
@@ -62,11 +61,11 @@ fn convertToFile(end: *PipeEnd) File {
     };
 }
 
-pub fn open(self: *Self, allocator: Allocator) ![2]File {
+pub fn open(self: *Self, allocator: Allocator) !struct { File, File } {
     const read_end = try self.openReadEnd(allocator);
     const write_end = try self.openWriteEnd(allocator);
 
-    return [_]File{
+    return .{
         convertToFile(read_end),
         convertToFile(write_end),
     };

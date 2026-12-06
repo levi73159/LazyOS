@@ -22,6 +22,7 @@ pub const vtable = File.FileOps{
     .write = pipeWrite,
     .ioctl = pipeIoctl,
     .ioctlInfo = pipeIoctlInfo,
+    .seek = null,
 };
 
 fn pipeClose(file: *File) void {
@@ -39,7 +40,6 @@ fn pipeClose(file: *File) void {
     allocator().destroy(end);
 
     if (!pipe.write_open and !pipe.read_open) {
-        pipe.deinit();
         allocator().destroy(pipe);
     }
 }
@@ -78,6 +78,8 @@ fn pipeRead(file: *File, buffer: []u8) Error!usize {
     pipe.count -= bytes_to_read;
 
     scheduler.wakeIO(pipe, .read);
+
+    return bytes_to_read;
 }
 
 fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
@@ -97,7 +99,7 @@ fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
                 return Error.BrokenPipe;
             }
 
-            if (file.handle.flags.nonblocking) return Error.WhouldBlock;
+            if (file.handle.flags.nonblocking) return Error.WouldBlock;
             if (pipe.count < pipe.buffer.len) break; // check if space is available, since reading may have happened but no bytes were read
             scheduler.waitIO(pipe, .read);
         }
@@ -116,9 +118,11 @@ fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
     pipe.count += bytes_to_write;
 
     scheduler.wakeIO(pipe, .write);
+
+    return bytes_to_write;
 }
 
-fn pipeIoctl(file: *File, request: u32, arg: usize) Error!usize {
+fn pipeIoctl(file: *File, request: u32, arg: usize) Error!i64 {
     const flags = io.disableInterrupts();
     defer io.restoreFlags(flags);
 
@@ -136,6 +140,8 @@ fn pipeIoctl(file: *File, request: u32, arg: usize) Error!usize {
         },
         else => return Error.NotImplemented, // should not happen since ioctlInfo should be called first to check if the request is supported
     }
+
+    return 0;
 }
 
 fn pipeIoctlInfo(_: *File, request: u32) ?File.IoctlInfo {
@@ -152,7 +158,7 @@ fn pipeIoctlInfo(_: *File, request: u32) ?File.IoctlInfo {
 }
 
 pub fn getHandle(end: *const PipeEnd) FS.Handle {
-    const metadata = std.mem.zeroes(FS.Metadata);
+    var metadata = std.mem.zeroes(FS.Metadata);
     metadata.kind = .pipe;
     metadata.perm = 0o600; // rw for owner only
     metadata.link_count = 1;

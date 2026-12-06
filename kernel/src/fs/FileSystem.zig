@@ -217,7 +217,7 @@ pub const Error = error{
     Interrupted,
     RestartableInterrupted,
     Closed,
-    WhouldBlock,
+    WouldBlock,
     BrokenPipe,
 } || Disk.DiskError;
 

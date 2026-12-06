@@ -41,6 +41,8 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         72 => sysvfs.fcntl(frame),
         262 => sysvfs.newfstatat(frame),
         295 => sysvfs.preadv(frame),
+        22 => sysvfs.pipe(frame),
+        293 => sysvfs.pipe2(frame),
         296 => errno.ESPIPE, // pwritev, nothing is seekable yet, so we don't support this yet
 
         13 => syssig.rt_sigaction(frame),
@@ -68,8 +70,6 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         57 => sysproc.fork(frame, simd),
         61 => sysproc.wait4(frame),
         59 => sysproc.execve(frame, simd),
-        22 => sysproc.pipe(frame),
-        293 => sysproc.pipe2(frame),
     };
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);
