@@ -44,7 +44,7 @@ const AHCIPortArray = struct {
     }
 };
 
-pub var disks: [32 + 2]?Self = .{null} ** (32 + 2);
+pub var disks: [32 + 2]?Self = @splat(null);
 
 pub const DMA_BUF_SECTORS: usize = 128;
 pub const MAX_SECTOR_SIZE: usize = 512;

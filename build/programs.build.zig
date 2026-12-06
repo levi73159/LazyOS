@@ -56,7 +56,7 @@ pub fn make(b: *std.Build, opts: Options) Programs {
 fn buildC(b: *std.Build, out: []const u8) *std.Build.Step {
     const programs = "userland/programs";
 
-    var dir = b.build_root.handle.openDir(b.graph.io, programs, .{ .iterate = true }) catch |err| {
+    var dir = b.root.openDir(b.graph.io, programs, .{ .iterate = true }) catch |err| {
         std.log.err("Failed to open {s}: {s}", .{ programs, @errorName(err) });
         exit(1);
     };
@@ -88,8 +88,9 @@ fn buildC(b: *std.Build, out: []const u8) *std.Build.Step {
         }
 
         const dupe_name = b.dupe(name);
-        const output_file = cmd.addPrefixedOutputFileArg("OUT=", name);
-        _ = cmd.addPrefixedOutputDirectoryArg("OBJ_DIR=", "cache");
+        // make -C changes directories, so output paths must remain absolute.
+        const output_file = cmd.addOutputFileArg2(name, .{ .prefix = "OUT=", .make_absolute = true });
+        _ = cmd.addOutputDirectoryArg2("cache", .{ .prefix = "OBJ_DIR=", .make_absolute = true });
 
         const install_file = b.addInstallFileWithDir(output_file, .{ .custom = out }, dupe_name);
         install_file.step.dependOn(&cmd.step);

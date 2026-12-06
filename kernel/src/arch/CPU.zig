@@ -39,9 +39,9 @@ const CpuVendor = enum {
 };
 
 pub const unknown = Self{
-    .vendor_str = .{0} ** 12,
+    .vendor_str = @splat(0),
     .vendor = .unknown,
-    .brand_str = .{0} ** 48,
+    .brand_str = @splat(0),
 };
 
 vendor_str: [12:0]u8,

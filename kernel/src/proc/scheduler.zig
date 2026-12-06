@@ -100,9 +100,9 @@ pub fn init() void {
     idle_frame = arch.registers.InterruptFrame{
         .rip = @intFromPtr(&idleLoop),
         .rsp = @intFromPtr(&boot.kernel_stack) + boot.KERNEL_STACK_SIZE - 8,
-        .cs = @intFromEnum(gdt.Segment.kernel_code),
-        .ss = @intFromEnum(gdt.Segment.kernel_data),
-        .ds = @intFromEnum(gdt.Segment.kernel_data),
+        .cs = @backingInt(gdt.Segment.kernel_code),
+        .ss = @backingInt(gdt.Segment.kernel_data),
+        .ds = @backingInt(gdt.Segment.kernel_data),
         .rflags = 0x202, // IF=1 so interrupts still fire
     };
 
@@ -244,7 +244,7 @@ pub fn addTaskFunc(entry_point: anytype, args: anytype) u32 {
     if (args_info != .@"struct" or args_info.@"struct".is_tuple == false) {
         @compileError("args must be a tuple");
     }
-    if (args_info.@"struct".fields.len != entry_fn.params.len) {
+    if (args_info.@"struct".field_names.len != entry_fn.param_types.len) {
         @compileError("Not enough arguments for entry_point, specify more arguments");
     }
 
@@ -279,10 +279,10 @@ pub fn createTask(rip: u64, rsp: u64, stack: []u8, user: bool, args: anytype) u3
             if (info != .@"struct" or info.@"struct".is_tuple == false) {
                 @compileError("_args must be a tuple");
             }
-            if (index >= info.@"struct".fields.len) {
+            if (index >= info.@"struct".field_names.len) {
                 return 0;
             }
-            const field_type = info.@"struct".fields[index].type;
+            const field_type = info.@"struct".field_types[index];
             const field_info = @typeInfo(field_type);
             switch (field_info) {
                 .int => return _args[index],
@@ -296,8 +296,8 @@ pub fn createTask(rip: u64, rsp: u64, stack: []u8, user: bool, args: anytype) u3
     log.debug("Adding task with entry_point: {x}", .{rip});
 
     // assumes stack is already aligned
-    const cs: usize = if (user) @intFromEnum(gdt.Segment.user_code) else @intFromEnum(gdt.Segment.kernel_code);
-    const ds: usize = if (user) @intFromEnum(gdt.Segment.user_data) else @intFromEnum(gdt.Segment.kernel_data);
+    const cs: usize = if (user) @backingInt(gdt.Segment.user_code) else @backingInt(gdt.Segment.kernel_code);
+    const ds: usize = if (user) @backingInt(gdt.Segment.user_data) else @backingInt(gdt.Segment.kernel_data);
     const frame = arch.registers.InterruptFrame{
         .cs = cs,
         .rflags = 0x202,
@@ -357,9 +357,9 @@ pub fn spawnProcess(process: *Process) !u32 {
         .rip = process.entry,
         .rsp = process.stack_top,
         .rbp = 0,
-        .cs = @intFromEnum(gdt.Segment.user_code),
-        .ds = @intFromEnum(gdt.Segment.user_data),
-        .ss = @intFromEnum(gdt.Segment.user_data),
+        .cs = @backingInt(gdt.Segment.user_code),
+        .ds = @backingInt(gdt.Segment.user_data),
+        .ss = @backingInt(gdt.Segment.user_data),
         .rflags = 0x202,
     };
 
@@ -446,9 +446,9 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     regs.rax = 0;
 
     var frame = arch.registers.InterruptFrame{
-        .cs = @intFromEnum(gdt.Segment.user_code),
-        .ss = @intFromEnum(gdt.Segment.user_data),
-        .ds = @intFromEnum(gdt.Segment.user_data),
+        .cs = @backingInt(gdt.Segment.user_code),
+        .ss = @backingInt(gdt.Segment.user_data),
+        .ds = @backingInt(gdt.Segment.user_data),
     };
     frame.setFrame(&regs);
 
@@ -542,9 +542,9 @@ pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []con
     msr.write(msr.MSR_FSBASE, new_process.tcb_base);
 
     const frame = arch.registers.InterruptFrame{
-        .cs = @intFromEnum(gdt.Segment.user_code),
-        .ss = @intFromEnum(gdt.Segment.user_data),
-        .ds = @intFromEnum(gdt.Segment.user_data),
+        .cs = @backingInt(gdt.Segment.user_code),
+        .ss = @backingInt(gdt.Segment.user_data),
+        .ds = @backingInt(gdt.Segment.user_data),
         .rflags = 0x202, // IF=1 so interrupts still fire
         .rip = new_process.entry,
         .rsp = new_process.stack_top,
@@ -796,7 +796,7 @@ pub fn wakeIO(resource: *anyopaque, event: IOEvent) void {
 var idle_frame: ?arch.registers.InterruptFrame = null;
 
 fn initialSimdState() [512]u8 {
-    var state = [_]u8{0} ** 512;
+    var state: [512]u8 = @splat(0);
 
     // x87 control word = 0x037f.
     state[0] = 0x7f;

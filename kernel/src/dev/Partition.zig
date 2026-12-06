@@ -90,7 +90,7 @@ pub const Guid = extern struct {
 
 disk: *Disk,
 name: struct {
-    buf: [36]u8 = [_]u8{0} ** 36,
+    buf: [36]u8 = @splat(0),
     len: u8,
 
     pub fn slice(self: *const @This()) []const u8 {

@@ -3,7 +3,7 @@ const exit = std.process.exit;
 
 pub fn link(b: *std.Build, mod: *std.Build.Module) void {
     const path = "vendor/uACPI/source/";
-    const dir = b.build_root.handle.openDir(b.graph.io, path, .{ .iterate = true }) catch |err| {
+    const dir = b.root.openDir(b.graph.io, path, .{ .iterate = true }) catch |err| {
         std.log.err("Failed to open {s}: {s}", .{ path, @errorName(err) });
         exit(1);
     };

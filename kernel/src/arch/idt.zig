@@ -4,7 +4,7 @@ const log = @import("std").log.scoped(.idt);
 // a 64 bit interrupt gate descriptor
 pub const Gate = packed struct(u128) {
     offset_low: u16 = 0,
-    segment_selector: u16 = @intFromEnum(gdt.Selector.kernel_code),
+    segment_selector: u16 = @backingInt(gdt.Selector.kernel_code),
     ist: u8 = 0,
     flags: Flags = .{},
     offset_middle: u16 = 0,
@@ -42,7 +42,7 @@ pub const Flags = packed struct(u8) {
 };
 
 // default idt
-pub var idt: [256]Gate = .{Gate{}} ** 256;
+pub var idt: [256]Gate = @splat(.{});
 
 pub var descriptor = Descriptor{
     .limit = @sizeOf(Gate) * idt.len - 1,
@@ -75,7 +75,7 @@ pub fn setGate(interrupt: u16, base: usize, segment: gdt.Selector, flags: Flags)
     const offset_high: u32 = @truncate((base >> 32) & 0xFFFFFFFF); // higher 32 bits
     idt[interrupt] = Gate{
         .offset_low = offset_low,
-        .segment_selector = @intFromEnum(segment),
+        .segment_selector = @backingInt(segment),
         .flags = flags,
         .offset_middle = offset_middle,
         .offset_high = offset_high,

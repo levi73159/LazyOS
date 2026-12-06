@@ -96,10 +96,10 @@ comptime {
 }
 
 pub const Segment = enum(u8) {
-    kernel_code = @intFromEnum(Selector.kernel_code),
-    kernel_data = @intFromEnum(Selector.kernel_data),
-    user_code = @intFromEnum(Selector.user_code) | 3,
-    user_data = @intFromEnum(Selector.user_data) | 3, // or 3 for ring 3
+    kernel_code = @backingInt(Selector.kernel_code),
+    kernel_data = @backingInt(Selector.kernel_data),
+    user_code = @backingInt(Selector.user_code) | 3,
+    user_data = @backingInt(Selector.user_data) | 3, // or 3 for ring 3
 };
 
 pub const GDT = packed struct {
@@ -191,7 +191,7 @@ pub fn init() !void {
 
     asm volatile ("ltr %[sel]"
         :
-        : [sel] "r" (@intFromEnum(Selector.tss)),
+        : [sel] "r" (@backingInt(Selector.tss)),
     );
 }
 
@@ -219,7 +219,7 @@ fn loadGDT() !void {
         \\mov %%ax, %%ss
     );
 
-    if (builtin.mode == .Debug) {
+    if (builtin.optimize == .debug) {
         // quick sanity check on ds and es
         var ds: u16 = undefined;
         var es: u16 = undefined;

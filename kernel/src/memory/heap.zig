@@ -28,7 +28,7 @@ pub fn addRegions() void {
 }
 
 pub fn allocator() @import("std").mem.Allocator {
-    if (builtin.mode == .Debug and !has_initialized) @panic("heap not initialized");
+    if (builtin.mode == .debug and !has_initialized) @panic("heap not initialized");
     return heap.allocator();
 }
 
@@ -38,17 +38,17 @@ pub fn allocatorIfReady() ?@import("std").mem.Allocator {
 }
 
 pub fn get() *LinkedList {
-    if (builtin.mode == .Debug and !has_initialized) @panic("heap not initialized");
+    if (builtin.mode == .debug and !has_initialized) @panic("heap not initialized");
     return &heap;
 }
 
 pub fn get_acpi() *LinkedList {
-    if (builtin.mode == .Debug and !has_initialized) @panic("heap not initialized");
+    if (builtin.mode == .debug and !has_initialized) @panic("heap not initialized");
     return &acpi_heap;
 }
 
 pub fn acpi_allocator() @import("std").mem.Allocator {
-    if (builtin.mode == .Debug and !has_initialized) @panic("heap not initialized");
+    if (builtin.mode == .debug and !has_initialized) @panic("heap not initialized");
     return acpi_heap.allocator();
 }
 

@@ -255,43 +255,43 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
 
     var ph_iter = header.iterateProgramHeadersBuffer(data);
     while (try ph_iter.next()) |ph| {
-        if (ph.p_memsz < ph.p_filesz) {
-            log.err("ph.p_memsz < ph.p_filez, {d} < {d}", .{ ph.p_memsz, ph.p_filesz });
+        if (ph.memsz < ph.filesz) {
+            log.err("ph.memsz < ph.filesz, {d} < {d}", .{ ph.memsz, ph.filesz });
             return error.InvalidElf;
         }
-        if (ph.p_type == elf.PT_LOAD or ph.p_type == elf.PT_TLS) {
-            if (ph.p_offset > data.len) {
-                log.err("ELF segment offset {d} exceeds file size {d}", .{ ph.p_offset, data.len });
+        if (ph.type == .LOAD or ph.type == .TLS) {
+            if (ph.offset > data.len) {
+                log.err("ELF segment offset {d} exceeds file size {d}", .{ ph.offset, data.len });
                 return error.InvalidElf;
             }
-            if (ph.p_filesz > data.len - ph.p_offset) {
-                log.err("ELF segment size {d} at offset {d} exceeds file size {d}", .{ ph.p_filesz, ph.p_offset, data.len });
+            if (ph.filesz > data.len - ph.offset) {
+                log.err("ELF segment size {d} at offset {d} exceeds file size {d}", .{ ph.filesz, ph.offset, data.len });
                 return error.InvalidElf;
             }
         }
-        switch (ph.p_type) {
-            elf.PT_LOAD => {
+        switch (ph.type) {
+            .LOAD => {
                 if (!first_load_seen) {
-                    const mapped_virt = std.mem.alignBackward(u64, ph.p_vaddr, paging.PAGE_SIZE);
-                    phdr_vaddr = (ph.p_vaddr - ph.p_offset) + header.phoff;
+                    const mapped_virt = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
+                    phdr_vaddr = (ph.vaddr - ph.offset) + header.phoff;
                     first_load_seen = true;
                     first_load_mapped_addr = mapped_virt;
                 }
-                end_addr = @max(end_addr, ph.p_vaddr + ph.p_memsz, paging.PAGE_SIZE);
+                end_addr = @max(end_addr, ph.vaddr + ph.memsz, paging.PAGE_SIZE);
                 try ptLoad(allocator, ph, data, &regions, &vmem);
             },
-            elf.PT_TLS => {
-                log.info("Tls segment found at V{x}, phys {x}", .{ ph.p_vaddr, ph.p_paddr });
+            .TLS => {
+                log.info("Tls segment found at V{x}, phys {x}", .{ ph.vaddr, ph.paddr });
                 log.info("TLS memsz={x} filesz={x} align={x}", .{
-                    ph.p_memsz,
-                    ph.p_filesz,
-                    ph.p_align,
+                    ph.memsz,
+                    ph.filesz,
+                    ph.@"align",
                 });
-                tls_memz = ph.p_memsz;
-                tls_filesz = ph.p_filesz;
-                tls_align = ph.p_align;
-                tls_offset = ph.p_offset;
-                tls_vaddr = ph.p_vaddr;
+                tls_memz = ph.memsz;
+                tls_filesz = ph.filesz;
+                tls_align = ph.@"align";
+                tls_offset = ph.offset;
+                tls_vaddr = ph.vaddr;
             },
             else => {},
         }
@@ -425,15 +425,15 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
     }
 }
 
-fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64_Phdr, data: []const u8, regions: *std.ArrayList(MemoryRegion), vmem: *VirtualSpace) !void {
-    if (ph.p_memsz == 0) return; // don't load it
+fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64.Phdr, data: []const u8, regions: *std.ArrayList(MemoryRegion), vmem: *VirtualSpace) !void {
+    if (ph.memsz == 0) return; // don't load it
 
-    const aligned_vaddr = std.mem.alignBackward(u64, ph.p_vaddr, paging.PAGE_SIZE);
-    const offset = ph.p_vaddr - aligned_vaddr;
+    const aligned_vaddr = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
+    const offset = ph.vaddr - aligned_vaddr;
 
     const total_size = std.mem.alignForward(
         u64,
-        ph.p_memsz + offset,
+        ph.memsz + offset,
         paging.PAGE_SIZE,
     );
 
@@ -452,13 +452,13 @@ fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64_Phdr, data: []const u8, re
 
     @memset(memory, 0);
 
-    if (ph.p_filesz > 0) {
-        const src = data[ph.p_offset..][0..ph.p_filesz];
+    if (ph.filesz > 0) {
+        const src = data[ph.offset..][0..ph.filesz];
         @memcpy(memory[offset..][0..src.len], src);
     }
 
-    const bss_start = offset + ph.p_filesz;
-    const bss_size = ph.p_memsz - ph.p_filesz;
+    const bss_start = offset + ph.filesz;
+    const bss_size = ph.memsz - ph.filesz;
 
     if (bss_size > 0) {
         @memset(memory[bss_start..][0..bss_size], 0);
@@ -467,14 +467,14 @@ fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64_Phdr, data: []const u8, re
     const flags = paging.PageFlags{
         .present = true,
         .user = true,
-        .writeable = (ph.p_flags & elf.PF_W) != 0,
-        .execute_disable = (ph.p_flags & elf.PF_X) == 0,
+        .writeable = ph.flags.W,
+        .execute_disable = !ph.flags.X,
     };
 
-    const user_virt = std.mem.alignBackward(u64, ph.p_vaddr, paging.PAGE_SIZE);
+    const user_virt = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
     vmem.mapRange(user_virt, phys, total_size, flags);
 
-    const section_name = switch (ph.p_flags) {
+    const section_name = switch (@as(u32, @bitCast(ph.flags))) {
         elf.PF_X => "user text",
         elf.PF_W => "user data",
         else => "user rodata",

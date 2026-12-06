@@ -62,16 +62,16 @@ pub const InterruptFrame = extern struct {
 
     pub fn toFrame(self: *const InterruptFrame) Frame {
         var result: Frame = .{};
-        inline for (std.meta.fields(Frame)) |field| {
-            @field(result, field.name) = @field(self.*, field.name);
+        inline for (@typeInfo(Frame).@"struct".field_names) |field| {
+            @field(result, field) = @field(self.*, field);
         }
         return result;
     }
 
     /// Copies common registers back without changing selectors or interrupt data.
     pub fn setFrame(self: *InterruptFrame, frame: *const Frame) void {
-        inline for (std.meta.fields(Frame)) |field| {
-            @field(self.*, field.name) = @field(frame.*, field.name);
+        inline for (@typeInfo(Frame).@"struct".field_names) |field| {
+            @field(self.*, field) = @field(frame.*, field);
         }
     }
 
@@ -147,9 +147,9 @@ pub const SyscallFrame = extern struct {
     /// RCX/R11 with the return RIP/RFLAGS; their original user values are gone.
     pub fn toFrame(self: *const SyscallFrame) Frame {
         var result: Frame = .{};
-        inline for (std.meta.fields(Frame)) |field| {
-            if (@hasField(SyscallFrame, field.name)) {
-                @field(result, field.name) = @field(self.*, field.name);
+        inline for (@typeInfo(Frame).@"struct".field_names) |field| {
+            if (@hasField(SyscallFrame, field)) {
+                @field(result, field) = @field(self.*, field);
             }
         }
         result.rip = self.user_rip;
@@ -163,9 +163,9 @@ pub const SyscallFrame = extern struct {
     /// Includes the saved user RSP used by the assembly return path.
     /// The SYSRET path cannot independently restore frame.rcx/frame.r11.
     pub fn setFrame(self: *SyscallFrame, frame: *const Frame) void {
-        inline for (std.meta.fields(Frame)) |field| {
-            if (@hasField(SyscallFrame, field.name)) {
-                @field(self.*, field.name) = @field(frame.*, field.name);
+        inline for (@typeInfo(Frame).@"struct".field_names) |field| {
+            if (@hasField(SyscallFrame, field)) {
+                @field(self.*, field) = @field(frame.*, field);
             }
         }
         self.user_rip = frame.rip;
@@ -178,8 +178,8 @@ pub const SyscallFrame = extern struct {
 comptime {
     // restoreSignalContext in arch.s loads every common register by offset.
     std.debug.assert(@sizeOf(Frame) == 144);
-    for (std.meta.fields(Frame), 0..) |field, index| {
-        std.debug.assert(@offsetOf(Frame, field.name) == index * @sizeOf(u64));
+    for (@typeInfo(Frame).@"struct".field_names, 0..) |field, index| {
+        std.debug.assert(@offsetOf(Frame, field) == index * @sizeOf(u64));
     }
     std.debug.assert(@offsetOf(Frame, "rip") == 120);
     std.debug.assert(@offsetOf(Frame, "rsp") == 128);

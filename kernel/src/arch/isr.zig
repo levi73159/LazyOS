@@ -78,11 +78,11 @@ pub const Exception = enum(u8) {
 
     pub inline fn hasErrorNumber(num: u8) bool {
         if (!is(num)) return false;
-        return hasErrorCode(@enumFromInt(num));
+        return hasErrorCode(@fromBackingInt(@intCast(num)));
     }
 };
 
-var handlers: [256]?Handler = [_]?Handler{null} ** 256;
+var handlers: [256]?Handler = @splat(null);
 
 pub fn init() void {
     log.debug("Initializing ISRs", .{});
@@ -116,8 +116,8 @@ export fn interruptHandler(frame: *InterruptFrame, simd_state: *align(16) SIMD_S
 
 fn handleError(frame: *InterruptFrame) void {
     log.debug("Unhandled error", .{});
-    const exception: Exception = @enumFromInt(frame.interrupt_number);
-    if (frame.cs == @intFromEnum(gdt.Segment.user_code)) {
+    const exception: Exception = @fromBackingInt(@intCast(frame.interrupt_number));
+    if (frame.cs == @backingInt(gdt.Segment.user_code)) {
         if (console.serial) |writer| {
             // always run this so we can see what happened in the host log (even if the user process handles it)
             writer.print("\x1b[97;41m", .{}) catch {};

@@ -13,9 +13,11 @@ pub const Shell = struct {
 };
 
 pub fn run(shell: *const Shell, cmd: []const u8, args: []const []const u8) !void {
-    inline for (std.meta.fields(@TypeOf(shell_builtins))) |field| {
-        if (std.mem.eql(u8, field.name, cmd)) {
-            return @field(shell_builtins, field.name)(shell, args[1..]);
+    const info = @typeInfo(@TypeOf(shell_builtins));
+    if (info != .@"struct") @compileError("shell_builtins must be a struct");
+    inline for (info.@"struct".field_names) |field| {
+        if (std.mem.eql(u8, field, cmd)) {
+            return @field(shell_builtins, field)(shell, args[1..]);
         }
     } else {
         return error.CommandNotFound;

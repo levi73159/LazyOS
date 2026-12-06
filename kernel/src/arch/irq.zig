@@ -11,7 +11,7 @@ pub const SIMD_STATE = isr.SIMD_STATE;
 pub const SIMD_PTR = isr.SIMD_PTR;
 const Handler = *const fn (frame: *InterruptFrame, simd: *align(16) isr.SIMD_STATE) void;
 
-var handlers: [16]?Handler = [_]?Handler{null} ** 16;
+var handlers: [16]?Handler = @splat(null);
 
 pub fn init() void {
     log.debug("Initializing IRQs", .{});

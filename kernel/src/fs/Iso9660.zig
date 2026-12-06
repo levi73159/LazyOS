@@ -97,7 +97,7 @@ pub const PrimaryVolumeDescriptor = extern struct {
     volume_id: [32]u8,
     __unused2: u64 = 0,
     volume_space_size: Int32LSB_MSB,
-    __unused3: [32]u8 = [_]u8{0} ** 32,
+    __unused3: [32]u8 = @splat(0),
     volume_set_size: Int16LSB_MSB,
     volume_sequence_number: Int16LSB_MSB,
     logical_block_size: Int16LSB_MSB,

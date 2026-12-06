@@ -15,10 +15,7 @@ const pci = root.dev.pci;
 
 const log = std.log.scoped(.acpi_osl);
 
-const c = @cImport({
-    @cInclude("uacpi/types.h");
-    @cInclude("uacpi/kernel_api.h");
-});
+const c = @import("uacpi");
 
 export var rsdp_address_request: limine.RSDPRequest linksection(".limine_requests") = .{};
 
@@ -328,7 +325,7 @@ const IrqHandler = struct {
     ctx: c.uacpi_handle,
 };
 
-var uacpi_irq_handlers: [16]?IrqHandler = [_]?IrqHandler{null} ** 16;
+var uacpi_irq_handlers: [16]?IrqHandler = @splat(null);
 
 fn wrapper(frame: *arch.registers.InterruptFrame, _: arch.irq.SIMD_PTR) void {
     const number: u8 = @truncate(frame.interrupt_number - arch.pic.REMAP_OFFSET);

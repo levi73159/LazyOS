@@ -249,8 +249,8 @@ pub fn isInitialized() bool {
 }
 
 fn convertToError(err: anyerror) Error {
-    inline for (@typeInfo(Error).error_set.?) |f| {
-        if (err == @field(Error, f.name)) return @field(Error, f.name);
+    inline for (@typeInfo(Error).error_set.error_names.?) |f| {
+        if (err == @field(Error, f)) return @field(Error, f);
     }
 
     std.log.err("Unexpected error: {any}", .{err});

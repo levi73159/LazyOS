@@ -1,0 +1,9 @@
+#include <uacpi/uacpi.h>
+#include <uacpi/acpi.h>
+#include <uacpi/sleep.h>
+#include <uacpi/event.h>
+#include <uacpi/namespace.h>
+#include <uacpi/sleep.h>
+#include <uacpi/tables.h>
+#include <uacpi/types.h>
+#include <uacpi/kernel_api.h>

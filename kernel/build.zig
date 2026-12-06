@@ -15,6 +15,14 @@ pub fn build(b: *std.Build) void {
         std.process.exit(1);
     };
 
+    const translated = b.addTranslateC(.{
+        .root_source_file = b.path("src/acpi/binding.h"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+    });
+    translated.addIncludePath(uacpi_include);
+
     const kernel_mod = b.addModule("kernel", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -29,6 +37,8 @@ pub fn build(b: *std.Build) void {
         .stack_check = false,
         .stack_protector = false,
     });
+    kernel_mod.addImport("uacpi", translated.createModule());
+
     const kernel = b.addExecutable(.{
         .name = "kernel",
         .root_module = kernel_mod,

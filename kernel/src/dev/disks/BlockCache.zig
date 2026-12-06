@@ -9,13 +9,13 @@ pub const CacheEntry = struct {
     lba: u32 = 0,
     valid: bool = false,
     last_used: u64 = 0,
-    data: [BLOCK_SIZE]u8 = [_]u8{0} ** BLOCK_SIZE,
+    data: [BLOCK_SIZE]u8 = @splat(0),
 };
 
 const Self = @This();
 
-inactive: [CACHE_BLOCKS]CacheEntry = [_]CacheEntry{.{}} ** CACHE_BLOCKS,
-active: [CACHE_BLOCKS]CacheEntry = [_]CacheEntry{.{}} ** CACHE_BLOCKS,
+inactive: [CACHE_BLOCKS]CacheEntry = @splat(.{}),
+active: [CACHE_BLOCKS]CacheEntry = @splat(.{}),
 
 fn findIn(list: []CacheEntry, lba: u32) ?*CacheEntry {
     for (list) |*entry| {

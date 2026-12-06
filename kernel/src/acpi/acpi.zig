@@ -2,16 +2,7 @@ const std = @import("std");
 const root = @import("root");
 const io = root.arch.io;
 
-const c = @cImport({
-    @cInclude("uacpi/uacpi.h");
-    @cInclude("uacpi/acpi.h");
-    @cInclude("uacpi/sleep.h");
-    @cInclude("uacpi/event.h");
-    @cInclude("uacpi/namespace.h");
-    @cInclude("uacpi/sleep.h");
-    @cInclude("uacpi/tables.h");
-    @cInclude("uacpi/types.h");
-});
+const c = @import("uacpi");
 
 const log = std.log.scoped(._acpi);
 
