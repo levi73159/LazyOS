@@ -134,6 +134,7 @@ pub const FileFlags = packed struct {
     writable: bool = false,
     executable: bool = false,
     seekable: bool = false,
+    nonblocking: bool = false,
 };
 
 pub const Handle = struct {
@@ -215,6 +216,9 @@ pub const Error = error{
     NotImplemented,
     Interrupted,
     RestartableInterrupted,
+    Closed,
+    WhouldBlock,
+    BrokenPipe,
 } || Disk.DiskError;
 
 inner: AnyFs,

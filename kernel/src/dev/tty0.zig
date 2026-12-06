@@ -16,7 +16,7 @@ const metadata: root.fs.FileSystem.Metadata = .{
     .size = 0,
     .block_size = 4096,
     .blocks = 0,
-    .special_device_id = 0, // Placeholder until I assign device numbers.
+    .special_device_id = 0, // WARN: Placeholder until I assign device numbers.
     .accessed = .{ .seconds = 0, .nanoseconds = 0 },
     .modified = .{ .seconds = 0, .nanoseconds = 0 },
     .changed = .{ .seconds = 0, .nanoseconds = 0 },

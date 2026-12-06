@@ -8,7 +8,6 @@ const gdt = arch.descriptors.gdt;
 const pit = root.pit;
 const Process = @import("Process.zig");
 const boot = root.boot;
-const FS = root.fs.FileSystem;
 
 const PAGE_SIZE = heap.PAGE_SIZE;
 
@@ -54,9 +53,9 @@ pub const Task = struct {
     registers: arch.registers.InterruptFrame,
     stack: []u8, // required to be free
     process: ?*Process = null,
+    parent: ?u32 = null, // parent task id
 
     next: ?*Task,
-    parent: ?u32 = null, // parent task id
 
     id: u32,
     state: TaskState,
@@ -379,179 +378,25 @@ pub fn spawnProcess(process: *Process) !u32 {
 }
 
 // NOTE: Right now we only impl copy/fork for userland processes, not kernel tasks. This may be changed but rn it is not needed.
-pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, simd: arch.irq.SIMD_PTR) !u32 {
-    if (parent.process == null) {
-        log.err("Parent must have a process: task id: {d}", .{parent.id});
-        return error.InvalidArgument;
-    }
-
-    const process = parent.process.?;
-
-    const allocator = heap.allocator();
-
-    const kstack = try allocator.alignedAlloc(u8, .@"16", STACK_SIZE);
-    errdefer allocator.free(kstack);
-
-    const child_process = try allocator.create(Process);
-    errdefer allocator.destroy(child_process);
-
-    var child_vmm = try process.vmem.copy();
-    errdefer child_vmm.deinit();
-
-    var child_anonymous_pages = std.ArrayList(Process.AnonymousPage).empty;
-    errdefer child_anonymous_pages.deinit(allocator);
-
-    var child_regions = std.ArrayList(Process.MemoryRegion).empty;
-    errdefer child_regions.deinit(allocator);
-    for (process.anonymous_pages.items) |page| {
-        const AnonymousPage = Process.AnonymousPage;
-
-        const child_page = AnonymousPage{
-            .virt = page.virt,
-            .kind = page.kind,
-            .phys = if (page.phys) |_| child_vmm.getPhys(page.virt, true).? else null,
-        };
-
-        try child_anonymous_pages.append(allocator, child_page);
-    }
-
-    for (child_vmm.copied_frames.items) |phys| {
-        var anonymous_page = false;
-        for (child_anonymous_pages.items) |page| {
-            if (page.phys == phys) {
-                anonymous_page = true;
-                break;
-            }
-        }
-        if (anonymous_page) continue;
-
-        try child_regions.append(allocator, .{
-            .phys = phys,
-            .page_count = 1,
-        });
-    }
-
-    // copy metadata
-    var child_cwd = try FS.WorkingDirectory.open(allocator, process.cwd.fs, process.cwd.path);
-    errdefer child_cwd.close(allocator);
-
-    var regs = sysframe.toFrame();
-    regs.rax = 0;
-
-    var frame = arch.registers.InterruptFrame{
-        .cs = @intFromEnum(gdt.Segment.user_code),
-        .ss = @intFromEnum(gdt.Segment.user_data),
-        .ds = @intFromEnum(gdt.Segment.user_data),
-    };
-    frame.setFrame(&regs);
-
-    // Finish fallible allocations before transferring frames and retaining files.
-    const child_task = try allocator.create(Task);
-    errdefer allocator.destroy(child_task);
-
-    child_vmm.copied_frames.clearRetainingCapacity();
-    child_process.* = .{
-        .entry = process.entry,
-        .stack_top = process.stack_top,
-        .cwd = child_cwd,
-        .vmem = child_vmm,
-        .anonymous_pages = child_anonymous_pages,
-        .regions = child_regions,
-        .tcb_base = process.tcb_base,
-        .fd_table = process.fd_table.copy(),
-        .pending_signals = 0,
-        .sigstack = process.sigstack,
-        .signal_actions = process.signal_actions,
-        .tls_size = process.tls_size,
-        .blocked_signals = process.blocked_signals,
-        .mmap_current = process.mmap_current,
-        .tls_base = process.tls_base,
-        .brk_current = process.brk_current,
-        .brk_base = process.brk_base,
-    };
-
-    child_task.* = .{
-        .stack = kstack,
-        .process = child_process,
-        .parent = parent.id,
-        .registers = frame,
-        .simd = simd.*,
-        .fs_base = msr.read(msr.MSR_FSBASE),
-        .state = .ready,
-        // set by appendTask
-        .id = 0,
-        .next = null,
-    };
-
-    const flags = io.disableInterrupts();
-    appendTask(child_task);
-    io.restoreFlags(flags);
-
-    log.debug("Forked process task {d} entry={x} ustack={x} kstack={x}", .{ child_task.id, child_process.entry, child_process.stack_top, @intFromPtr(kstack.ptr) + STACK_SIZE });
-    return child_task.id;
-}
-
-pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []const u8) !struct { arch.registers.Frame, arch.isr.SIMD_STATE } {
-    const allocator = heap.allocator();
-
-    const process = getCurrentProcess() orelse return error.ProcessNotFound;
-
-    const data = try file.readAlloc(allocator);
-    defer allocator.free(data);
-
-    const new_process = try allocator.create(Process);
-    errdefer allocator.destroy(new_process);
-    new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
-    errdefer new_process.deinit(allocator);
-
-    const flags = io.disableInterrupts();
-    defer io.restoreFlags(flags);
-
-    const task = getCurrentTask();
-    task.process = new_process;
-
-    new_process.fd_table = process.fd_table;
-    process.fd_table = .empty(); // clear the old fd_table so it doesn't get freed
-
-    for (new_process.fd_table.table, 0..) |entry, fd| {
-        if (entry) |f| {
-            if (f.flags.close_on_exec) {
-                new_process.fd_table.freeHandle(@intCast(fd));
-            }
-        }
-    }
-
-    new_process.pending_signals = process.pending_signals;
-    new_process.blocked_signals = process.blocked_signals;
-    for (process.signal_actions, 0..) |action, i| {
-        if (action.handler == 1) { // perseve SIG_IGN
-            new_process.signal_actions[i] = action;
-        }
-    }
-
-    new_process.vmem.switchTo();
-
-    task.fs_base = new_process.tcb_base;
-    msr.write(msr.MSR_FSBASE, new_process.tcb_base);
-
-    const frame = arch.registers.InterruptFrame{
-        .cs = @intFromEnum(gdt.Segment.user_code),
-        .ss = @intFromEnum(gdt.Segment.user_data),
-        .ds = @intFromEnum(gdt.Segment.user_data),
-        .rflags = 0x202, // IF=1 so interrupts still fire
-        .rip = new_process.entry,
-        .rsp = new_process.stack_top,
-        .rbp = 0,
-    };
-
-    task.registers = frame;
-    task.simd = comptime initialSimdState();
-
-    process.deinit(allocator);
-    allocator.destroy(process);
-
-    return .{ frame.toFrame(), task.simd };
-}
+// pub fn copyProcess(parent: *Task) !u32 {
+//     if (parent.process == null) {
+//         log.err("Parent must have a process: task id: {d}", .{parent.id});
+//         return error.InvalidArgument;
+//     }
+//
+//     const process = parent.process.?;
+//
+//     const allocator = heap.allocator();
+//
+//     const kstack = try allocator.alignedAlloc(u8, .@"16", STACK_SIZE);
+//     const kstack_top = @intFromPtr(kstack.ptr) + STACK_SIZE;
+//
+//     const vmem = try process.vmem.copy();
+//
+//     const frame = arch.registers.InterruptFrame{
+//         .rax
+//     };
+// }
 
 /// NOTE: also sets id
 fn appendTask(task: *Task) void {
@@ -642,25 +487,6 @@ pub fn taskExit(reason: ExitReason) noreturn {
     @panic("Exited task resumed");
 }
 
-pub fn reapChild(parent_id: u32, child_id: u32) error{ NoChild, ChildStillRunning }!ExitReason {
-    const flags = io.disableInterrupts();
-    defer io.restoreFlags(flags);
-
-    const child = getTask(child_id) orelse return error.NoChild;
-    if (child.parent != parent_id) return error.NoChild;
-
-    const reason = switch (child.state) {
-        .zombied => |r| r,
-        .dead => return error.NoChild, // child already reaped...
-        else => return error.ChildStillRunning,
-    };
-
-    child.state = .{ .dead = reason.code() };
-    task_has_died = true;
-
-    return reason;
-}
-
 pub fn markExited(task: *Task, reason: ExitReason) void {
     task.state = if (task.parent != null)
         .{ .zombied = reason }
@@ -669,19 +495,11 @@ pub fn markExited(task: *Task, reason: ExitReason) void {
 }
 
 pub fn waitForTaskToExit(id: u32) u64 {
-    const saved_flags = io.disableInterrupts();
-    defer io.restoreFlags(saved_flags);
-
-    const old_foreground = root.dev.tty0.get().foreground_task;
-    root.dev.tty0.get().foreground_task = id;
-    defer root.dev.tty0.get().foreground_task = old_foreground;
-
-    // Check the exit state and register the waiter with interrupts disabled.
+    // check if task is alreay dead or gone
     while (true) {
         if (getTask(id)) |task| {
             switch (task.state) {
                 .dead => |exitval| return exitval,
-                .zombied => |reason| return reason.code(),
                 else => {},
             }
         } else {
@@ -695,8 +513,8 @@ pub fn waitForTaskToExit(id: u32) u64 {
             } };
         }
 
-        // Sleep atomically, then protect the next state check after waking.
-        asm volatile ("sti; hlt; cli" ::: .{ .memory = true });
+        io.sti();
+        asm volatile ("hlt");
     }
 }
 
