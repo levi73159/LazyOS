@@ -12,6 +12,9 @@ pub fn convertErrorToErrno(err: anyerror) i64 {
         error.NotImplemented, error.UnsupportedHugePage, error.UnsupportedSupervisorMapping => ENOSYS,
         error.Overflow => EOVERFLOW,
         error.Interrupted => EINTR,
+        error.Closed => EBADF,
+        error.WouldBlock => EAGAIN,
+        error.BrokenPipe => EPIPE,
         else => EIO,
     };
 }

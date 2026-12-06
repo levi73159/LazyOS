@@ -25,7 +25,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
     var restartable = false;
     const val = switch (num) {
         0 => sysvfs.read(frame, &restartable),
-        1 => sysvfs.write(frame),
+        1 => sysvfs.write(frame, &restartable),
         2 => sysvfs.open(frame),
         257 => sysvfs.openat(frame), // openat — needs real impl for stack traces
         3 => sysvfs.close(frame),
@@ -34,7 +34,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         6 => sysvfs.lstat(frame),
         16 => sysvfs.ioctl(frame),
         19 => sysvfs.readv(frame, &restartable),
-        20 => sysvfs.writev(frame),
+        20 => sysvfs.writev(frame, &restartable),
         79 => sysvfs.getcwd(frame),
         80 => sysvfs.chdir(frame),
         217 => sysvfs.getdents64(frame),

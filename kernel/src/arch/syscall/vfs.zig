@@ -108,18 +108,11 @@ pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
 
     const ptr: [*]u8 = @ptrFromInt(frame.rsi);
     const n = file.read(ptr[0..count]) catch |err| switch (err) {
-        error.PermissionDenied => {
-            return errno.EACCES;
-        },
         error.RestartableInterrupted => {
             restartable.* = true;
             return errno.EINTR;
         },
-        // error.Interrupted => {}, Should never be a regular Interrupted, if so we have a bug, cuz it should be RestartableInterrupted
-        else => {
-            log.err("Error reading file: {s}", .{@errorName(err)});
-            return errno.EIO;
-        },
+        else => return errno.convertErrorToErrno(err),
     };
 
     return @intCast(n);
@@ -154,16 +147,12 @@ pub fn readv(frame: *SyscallFrame, restartable: *bool) i64 {
 
     if (status != 0) return status;
     if (count == 0) return 0;
-    const total = file.readv(iov[0..count]) catch |err| {
-        if (err == error.PermissionDenied) {
-            return errno.EACCES;
-        }
-        if (err == error.RestartableInterrupted) {
+    const total = file.readv(iov[0..count]) catch |err| switch (err) {
+        error.RestartableInterrupted => {
             restartable.* = true;
             return errno.EINTR;
-        }
-        log.err("Failed to read from file {d}: {s}", .{ fd, @errorName(err) });
-        return errno.EIO;
+        },
+        else => return errno.convertErrorToErrno(err),
     };
 
     return @intCast(total);
@@ -210,7 +199,7 @@ pub fn ioctl(frame: *SyscallFrame) i64 {
     };
 }
 
-pub fn write(frame: *SyscallFrame) i64 {
+pub fn write(frame: *SyscallFrame, restartable: *bool) i64 {
     const fd = frame.rdi;
     const count = frame.rdx;
 
@@ -231,18 +220,18 @@ pub fn write(frame: *SyscallFrame) i64 {
     if (!validateUserRange(frame.rsi, count, .read)) return errno.EFAULT;
 
     const buf: [*]const u8 = @ptrFromInt(frame.rsi);
-    const written = file.write(buf[0..count]) catch |err| {
-        if (err == error.PermissionDenied) {
-            return errno.EACCES;
-        }
-        log.err("Failed to write to file {d}: {s}", .{ fd, @errorName(err) });
-        return errno.EIO;
+    const written = file.write(buf[0..count]) catch |err| switch (err) {
+        error.RestartableInterrupted => {
+            restartable.* = true;
+            return errno.EINTR;
+        },
+        else => return errno.convertErrorToErrno(err),
     };
 
     return @intCast(written);
 }
 
-pub fn writev(frame: *SyscallFrame) i64 {
+pub fn writev(frame: *SyscallFrame, restartable: *bool) i64 {
     const fd = frame.rdi;
     const count = frame.rdx;
 
@@ -264,14 +253,13 @@ pub fn writev(frame: *SyscallFrame) i64 {
 
     if (status != 0) return status;
     if (count == 0) return 0;
-    const n = file.writev(iov[0..count]) catch |err| {
-        if (err == error.PermissionDenied) {
-            return errno.EACCES;
-        }
-        log.err("Failed to write to file {d}: {s}", .{ fd, @errorName(err) });
-        return errno.EIO;
+    const n = file.writev(iov[0..count]) catch |err| switch (err) {
+        error.RestartableInterrupted => {
+            restartable.* = true;
+            return errno.EINTR;
+        },
+        else => return errno.convertErrorToErrno(err),
     };
-
     return @intCast(n);
 }
 
@@ -699,6 +687,7 @@ pub fn pipe(frame: *SyscallFrame) i64 {
 }
 
 pub fn pipe2(frame: *SyscallFrame) i64 {
+    if (frame.rsi > std.math.maxInt(u32)) return errno.EINVAL;
     return genericPipe(frame.rdi, @intCast(frame.rsi));
 }
 
@@ -749,7 +738,7 @@ fn genericPipe(fd_addr: usize, flags: u32) i64 {
 
     const write_fd = process.fd_table.allocAndSet(write_file) orelse {
         log.err("Failed to allocate write end of pipe", .{});
-        read_file.close();
+        process.fd_table.freeHandle(read_fd);
         write_file.close();
         return errno.EMFILE; // Too many open files
     };

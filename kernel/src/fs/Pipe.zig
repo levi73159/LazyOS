@@ -6,6 +6,7 @@ const Allocator = std.mem.Allocator;
 const File = root.fs.File;
 
 pub const PIPE_SIZE = 4096;
+pub const PIPE_BUF = 4096; // Maximum write guaranteed not to interleave.
 
 // linux defined
 pub const READ_END = 0;
@@ -63,6 +64,10 @@ fn convertToFile(end: *PipeEnd) File {
 
 pub fn open(self: *Self, allocator: Allocator) !struct { File, File } {
     const read_end = try self.openReadEnd(allocator);
+    errdefer {
+        self.read_open = false;
+        allocator.destroy(read_end);
+    }
     const write_end = try self.openWriteEnd(allocator);
 
     return .{

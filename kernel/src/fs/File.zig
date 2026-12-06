@@ -15,6 +15,8 @@ pub const IoctlInfo = struct {
 pub const FileOps = struct {
     read: *const fn (f: *File, buf: []u8) Error!usize,
     write: *const fn (f: *File, buf: []const u8) Error!usize,
+    readv: ?*const fn (f: *File, iovecs: []const iovec) Error!usize = null,
+    writev: ?*const fn (f: *File, iovecs: []const iovec) Error!usize = null,
     seek: ?*const fn (f: *File, offset: u32) Error!void,
     ioctl: ?*const fn (f: *File, req: u32, arg: usize) Error!i64,
     ioctlInfo: ?*const fn (f: *File, req: u32) ?IoctlInfo = null,
@@ -106,13 +108,17 @@ pub const iovec = struct {
 
 pub fn writev(self: *Self, iovecs: []const iovec) Error!usize {
     if (!self.handle.flags.writable) return error.PermissionDenied;
+    if (self.f_ops.writev) |func| return func(self, iovecs);
     var written: u64 = 0;
     for (iovecs) |vec| {
         if (vec.len == 0) continue; // skip empty vectors
         if (vec.base == 0) continue; // skip NULL pointers
         const ptr: [*]const u8 = @ptrFromInt(vec.base);
         const slice = ptr[0..vec.len];
-        const n = try self.write(slice);
+        const n = self.write(slice) catch |err| {
+            if (written != 0) return written;
+            return err;
+        };
         written += n;
         if (n < slice.len) break;
     }
@@ -121,13 +127,18 @@ pub fn writev(self: *Self, iovecs: []const iovec) Error!usize {
 }
 
 pub fn readv(self: *Self, iovecs: []const iovec) Error!usize {
+    if (!self.handle.flags.readable) return error.PermissionDenied;
+    if (self.f_ops.readv) |func| return func(self, iovecs);
     var total: u64 = 0;
     for (iovecs) |vec| {
         if (vec.len == 0) continue; // skip empty vectors
         if (vec.base == 0) continue; // skip NULL pointers
         const ptr: [*]u8 = @ptrFromInt(vec.base);
         const slice = ptr[0..vec.len];
-        const n = try self.read(slice);
+        const n = self.read(slice) catch |err| {
+            if (total != 0) return total;
+            return err;
+        };
         total += n;
         if (n < slice.len) break;
     }

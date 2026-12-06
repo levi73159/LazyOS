@@ -20,6 +20,8 @@ pub const vtable = File.FileOps{
     .close = pipeClose,
     .read = pipeRead,
     .write = pipeWrite,
+    .readv = pipeReadv,
+    .writev = pipeWritev,
     .ioctl = pipeIoctl,
     .ioctlInfo = pipeIoctlInfo,
     .seek = null,
@@ -32,12 +34,20 @@ fn pipeClose(file: *File) void {
     const end: *PipeEnd = @ptrCast(@alignCast(file.private));
 
     switch (end.kind) {
-        .read => end.pipe.read_open = false,
-        .write => end.pipe.write_open = false,
+        .read => {
+            end.pipe.read_open = false;
+            scheduler.wakeIO(end.pipe, .read);
+        },
+        .write => {
+            end.pipe.write_open = false;
+            scheduler.wakeIO(end.pipe, .write);
+        },
     }
 
     const pipe = end.pipe;
     allocator().destroy(end);
+
+    // wake waiters on the pipe, since closing an end may unblock them
 
     if (!pipe.write_open and !pipe.read_open) {
         allocator().destroy(pipe);
@@ -55,15 +65,20 @@ fn pipeRead(file: *File, buffer: []u8) Error!usize {
     if (!pipe.read_open) return Error.Closed;
     if (end.kind != .read) return Error.PermissionDenied;
 
-    if (pipe.count == 0) {
+    if (buffer.len == 0) return 0;
+
+    while (pipe.count == 0) {
         if (!pipe.write_open) return 0; // nothing to read and no writers to wait for
         if (file.handle.flags.nonblocking) return Error.WouldBlock;
 
         // wait for data to be written to the pipe
+        if (scheduler.getCurrentProcess()) |process| {
+            if ((process.pending_signals & ~process.blocked_signals) != 0)
+                return Error.RestartableInterrupted;
+        }
+
         scheduler.waitIO(pipe, .write);
     }
-
-    if (buffer.len == 0) return 0;
 
     const bytes_to_read = @min(
         buffer.len,
@@ -83,6 +98,10 @@ fn pipeRead(file: *File, buffer: []u8) Error!usize {
 }
 
 fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
+    return pipeWriteInternal(file, buffer, buffer.len <= Pipe.PIPE_BUF);
+}
+
+fn pipeWriteInternal(file: *File, buffer: []const u8, atomic: bool) Error!usize {
     const flags = io.disableInterrupts();
     defer io.restoreFlags(flags);
 
@@ -92,27 +111,32 @@ fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
     if (!pipe.write_open) return Error.Closed;
     if (end.kind != .write) return Error.PermissionDenied;
 
-    if (pipe.count == pipe.buffer.len) {
-        while (true) {
-            if (!pipe.read_open) {
-                _ = scheduler.queueSignal(0, signals.SIGPIPE);
-                return Error.BrokenPipe;
-            }
+    if (buffer.len == 0) return 0;
 
-            if (file.handle.flags.nonblocking) return Error.WouldBlock;
-            if (pipe.count < pipe.buffer.len) break; // check if space is available, since reading may have happened but no bytes were read
-            scheduler.waitIO(pipe, .read);
+    // Small writes need space for the entire request before copying any bytes.
+    const needed = if (atomic) buffer.len else 1;
+    while (true) {
+        if (!pipe.read_open) {
+            _ = scheduler.queueSignal(0, signals.SIGPIPE);
+            return Error.BrokenPipe;
         }
+
+        if (pipe.buffer.len - pipe.count >= needed) break;
+        if (file.handle.flags.nonblocking) return Error.WouldBlock;
+
+        if (scheduler.getCurrentProcess()) |process| {
+            if ((process.pending_signals & ~process.blocked_signals) != 0)
+                return Error.RestartableInterrupted;
+        }
+
+        scheduler.waitIO(pipe, .read);
     }
 
-    const bytes_to_write = @min(
-        buffer.len,
-        pipe.buffer.len - pipe.count,
-        pipe.buffer.len - pipe.write_pos,
-    );
-
-    const slice = pipe.buffer[pipe.write_pos..][0..bytes_to_write];
-    @memcpy(slice, buffer[0..bytes_to_write]);
+    const bytes_to_write = @min(buffer.len, pipe.buffer.len - pipe.count);
+    const first = @min(bytes_to_write, pipe.buffer.len - pipe.write_pos);
+    @memcpy(pipe.buffer[pipe.write_pos..][0..first], buffer[0..first]);
+    const second = bytes_to_write - first;
+    @memcpy(pipe.buffer[0..second], buffer[first..bytes_to_write]);
 
     pipe.write_pos = (pipe.write_pos + bytes_to_write) % pipe.buffer.len;
     pipe.count += bytes_to_write;
@@ -120,6 +144,40 @@ fn pipeWrite(file: *File, buffer: []const u8) Error!usize {
     scheduler.wakeIO(pipe, .write);
 
     return bytes_to_write;
+}
+
+fn pipeWritev(file: *File, iovecs: []const File.iovec) Error!usize {
+    // Gather one chunk so small vectored writes are one atomic pipe operation.
+    var buffer: [Pipe.PIPE_BUF]u8 = undefined;
+    var copied: usize = 0;
+    var total: usize = 0;
+    for (iovecs) |vec| {
+        // Only need to distinguish <= PIPE_BUF from larger requests.
+        total += @min(vec.len, Pipe.PIPE_BUF + 1 - total);
+        const n = @min(vec.len, buffer.len - copied);
+        if (n == 0) continue;
+        const src: [*]const u8 = @ptrFromInt(vec.base);
+        @memcpy(buffer[copied..][0..n], src[0..n]);
+        copied += n;
+    }
+    return pipeWriteInternal(file, buffer[0..copied], total <= Pipe.PIPE_BUF);
+}
+
+fn pipeReadv(file: *File, iovecs: []const File.iovec) Error!usize {
+    // Read once, then scatter; don't block again after already consuming bytes.
+    var buffer: [Pipe.PIPE_SIZE]u8 = undefined;
+    var capacity: usize = 0;
+    for (iovecs) |vec| capacity += @min(vec.len, buffer.len - capacity);
+    const n = try pipeRead(file, buffer[0..capacity]);
+    var copied: usize = 0;
+    for (iovecs) |vec| {
+        const count = @min(vec.len, n - copied);
+        if (count == 0) continue;
+        const dest: [*]u8 = @ptrFromInt(vec.base);
+        @memcpy(dest[0..count], buffer[copied..][0..count]);
+        copied += count;
+    }
+    return n;
 }
 
 fn pipeIoctl(file: *File, request: u32, arg: usize) Error!i64 {
