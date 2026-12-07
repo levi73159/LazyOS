@@ -8,7 +8,7 @@ diagnostics = true
 default_diagnostics = true
 
 [[project]]
-path = "src/programs"
+path = "userland/programs"
 version = "0.10.1"
 assembler = "nasm"
 instruction_set = "x86-64"

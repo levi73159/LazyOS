@@ -191,14 +191,20 @@ fn main(_: *Screen) !void {
         console.print("Welcome to LazyOS 64-bit\n", .{});
     } else {
         console.print("Welcome to LazyOS 32-bit\n", .{});
+        @compileError("LazyOS 32-bit is not fully supported anymore...");
     }
 
     console.print("Optimize mode: {s}\n", .{@tagName(builtin.mode)});
-    console.print("Initializing shell...\n", .{});
+    console.print("Running userland shell...\n", .{});
 
-    var shell = Shell.init(heap.allocator(), if (FileSystem.isInitialized()) FileSystem.getGlobal() else null);
-    shell.inputLoop() catch |err| {
-        std.log.scoped(.host).err("Shell failed: {s}", .{@errorName(err)});
+    scheduler.exec(&.{"/bin/shell"}, &.{ "HOME=/", "PATH=/bin" }) catch |err| {
+        log.err("Failed to exec shell: {s}", .{@errorName(err)});
+        log.err("Starting shell in kernel mode...", .{});
+
+        var shell = Shell.init(heap.allocator(), if (FileSystem.isInitialized()) FileSystem.getGlobal() else null);
+        shell.inputLoop() catch |e| {
+            std.log.scoped(.host).err("Shell failed: {s}", .{@errorName(e)});
+        };
     };
 }
 

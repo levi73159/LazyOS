@@ -30,7 +30,7 @@ pub fn exit(shell: *const Shell, args: []const []const u8) !void {
         return error.InvalidArgument;
     } else 0;
 
-    shell.stdout.print("Are u sure u wanna abort the shell, aborting the shell will lead to the process of the kernel shell being launched as backup, are u sure u wanna do this? (y/n): ", .{}) catch |err| {
+    shell.stdout.print("Are u sure u wanna abort the shell, aborting the shell will freeze the screen as it will constantly be trying to remove first task. are u sure u wanna do this? (y/n): ", .{}) catch |err| {
         std.log.err("Error writing to stdout: {any}", .{err});
         return error.IOError;
     };

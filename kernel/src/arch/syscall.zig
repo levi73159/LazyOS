@@ -119,12 +119,12 @@ pub fn init() void {
 
     // SYSRET derives CS = base + 16 and SS = base + 8.
     // Include RPL 3 explicitly: AMD can preserve these bits for SS.
-    const user_selector_base: u64 = @intFromEnum(gdt.Segment.user_data) - 8;
+    const user_selector_base: u64 = @backingInt(gdt.Segment.user_data) - 8;
     comptime {
-        std.debug.assert(@intFromEnum(gdt.Segment.user_code) == @intFromEnum(gdt.Segment.user_data) + 8);
+        std.debug.assert(@backingInt(gdt.Segment.user_code) == @backingInt(gdt.Segment.user_data) + 8);
     }
     const star: u64 =
-        (@as(u64, @intFromEnum(gdt.Selector.kernel_code)) << 32) |
+        (@as(u64, @backingInt(gdt.Selector.kernel_code)) << 32) |
         (user_selector_base << 48);
     msr.write(msr.MSR_STAR, star);
 

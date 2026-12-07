@@ -193,3 +193,38 @@ restoreSignalContext:
     mov  24(%rdx), %rdx
     iretq
 .size restoreSignalContext, .-restoreSignalContext
+
+.global enterUserMode
+.type enterUserMode, @function # RDI: Frame pointer, RSI: aligned initial SIMD state
+enterUserMode:
+    cli
+    fxrstor64 (%rsi) # Load clean SIMD state before restoring user RSI.
+
+    mov $0x1b, %ax
+    mov %ax, %ds
+    mov %ax, %es
+
+    mov 0(%rdi), %rax
+    mov 8(%rdi), %rbx
+    mov 16(%rdi), %rcx
+    mov 24(%rdi), %rdx
+    mov 32(%rdi), %rsi
+    mov 48(%rdi), %rbp
+    mov 56(%rdi), %r8
+    mov 64(%rdi), %r9
+    mov 72(%rdi), %r10
+    mov 80(%rdi), %r11
+    mov 88(%rdi), %r12
+    mov 96(%rdi), %r13
+    mov 104(%rdi), %r14
+    mov 112(%rdi), %r15
+    
+    pushq $0x1b # user data selector (SS)
+    pushq 128(%rdi) # Frame.rsp
+    pushq 136(%rdi) # Frame.rflags
+    pushq $0x23 # user code selector (CS)
+    pushq 120(%rdi) # Frame.rip
+
+    mov 40(%rdi), %rdi # restore RDI last
+    iretq
+.size enterUserMode, .-enterUserMode

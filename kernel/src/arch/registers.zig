@@ -30,6 +30,12 @@ pub extern fn restoreSignalContext(
     simd: *align(16) const [512]u8,
 ) callconv(.c) noreturn;
 
+/// Enter user mode from the kernel. The stack must be prepared.
+pub extern fn enterUserMode(
+    frame: *const Frame,
+    simd: *align(16) const [512]u8,
+) callconv(.c) noreturn;
+
 // 64 bit register frame
 pub const InterruptFrame = extern struct {
     ds: u64 = 0,

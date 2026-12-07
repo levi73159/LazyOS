@@ -2,6 +2,10 @@ const std = @import("std");
 const linux = std.os.linux;
 const s_builtins = @import("shell_builtins.zig");
 
+fn handleSigint(_: std.posix.SIG) callconv(.c) void {
+    // Return without terminating the shell.
+}
+
 pub fn main(init: std.process.Init) !void {
     const stdin_file = std.Io.File.stdin();
     const stdout_file = std.Io.File.stdout();
@@ -15,6 +19,13 @@ pub fn main(init: std.process.Init) !void {
 
     const stdin = &reader.interface;
     const stdout = &writer.interface;
+
+    const action = std.posix.Sigaction{
+        .handler = .{ .handler = &handleSigint },
+        .flags = 0,
+        .mask = std.posix.sigemptyset(),
+    };
+    std.posix.sigaction(.INT, &action, null);
 
     std.log.info("Welcome to lazy os!", .{});
     var env_it = init.environ_map.iterator();
@@ -71,7 +82,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         // Builtins must run in the parent so cd and exit affect this shell.
-        if (s_builtins.run(&shell, cmd, list.items)) |_| {
+        if (s_builtins.run(&shell, cmd, list.items)) {
             continue;
         } else |err| {
             if (err != error.CommandNotFound) {
@@ -80,13 +91,16 @@ pub fn main(init: std.process.Init) !void {
             }
         }
 
-        var child = try std.process.spawn(init.io, .{
+        var child = std.process.spawn(init.io, .{
             .argv = list.items,
-        });
+        }) catch |err| {
+            std.log.err("Failed to spawn child process: {any}", .{err});
+            continue;
+        };
 
         const term = child.wait(init.io) catch |err| {
             std.log.err("Failed to wait for child process: {any}", .{err});
-            return error.IOError;
+            continue;
         };
 
         switch (term) {

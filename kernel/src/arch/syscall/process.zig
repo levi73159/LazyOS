@@ -171,7 +171,7 @@ pub fn execve(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
         envp_strings.appendAssumeCapacity(copied_env);
     }
 
-    const new_frame, const new_simd = scheduler.execProcess(&file, argv_strings.items, envp_strings.items) catch |err| return errno.convertErrorToErrno(err);
+    const new_frame, const new_simd = scheduler.syscallExec(&file, argv_strings.items, envp_strings.items) catch |err| return errno.convertErrorToErrno(err);
 
     frame.setFrame(&new_frame);
     simd.* = new_simd;

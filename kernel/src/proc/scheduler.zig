@@ -498,7 +498,8 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     return child_task.id;
 }
 
-pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []const u8) !struct { arch.registers.Frame, arch.isr.SIMD_STATE } {
+/// To be called only when exiting syscall or interrupt... (called by execve)
+pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []const u8) !struct { arch.registers.Frame, arch.isr.SIMD_STATE } {
     const allocator = heap.allocator();
 
     const process = getCurrentProcess() orelse return error.ProcessNotFound;
@@ -558,6 +559,88 @@ pub fn execProcess(file: *FS.File, args: []const []const u8, envp: []const []con
     allocator.destroy(process);
 
     return .{ frame.toFrame(), task.simd };
+}
+
+// replace current task with a new process
+pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
+    if (args.len == 0 or args[0].len == 0) {
+        return error.InvalidArgument;
+    }
+    const task = getCurrentTask();
+    if (task.process != null) {
+        log.err("Kernel tasks only!", .{});
+        return error.Unsupported;
+    }
+
+    const allocator = heap.allocator();
+
+    const process = allocator.create(Process) catch |err| {
+        log.err("Failed to allocate process: {s}", .{@errorName(err)});
+        return error.OutOfMemory;
+    };
+    errdefer allocator.destroy(process);
+
+    {
+        const file_path = args[0];
+        const fs = root.fs.FileSystem.getGlobal();
+        var file = fs.open(file_path) catch |err| {
+            log.err("Failed to open file: {s}", .{@errorName(err)});
+            return error.FileNotFound;
+        };
+        defer file.close();
+
+        if (!file.handle.flags.executable) {
+            log.err("File is not executable: {s}", .{file_path});
+            return error.NotExecutable;
+        }
+
+        const data = file.readAlloc(allocator) catch |err| {
+            log.err("Failed to read file: {s}", .{@errorName(err)});
+            return error.FileReadError;
+        };
+        defer allocator.free(data);
+
+        process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = "/", .fs = &fs.inner });
+    }
+    errdefer process.deinit(allocator);
+
+    // guard since we are now changing the task, changing task then switching to another task may cause a race condition where the task is changed but the process is not yet changed, and the new task may be scheduled before the process is changed, causing a unexpected outcome
+    const flags = io.disableInterrupts();
+    defer io.restoreFlags(flags);
+
+    if (task.stack.len == 0) {
+        const kernel_stack = allocator.alignedAlloc(u8, .@"16", STACK_SIZE) catch |err| {
+            log.err("Failed to allocate kernel stack: {s}", .{@errorName(err)});
+            return error.OutOfMemory;
+        };
+
+        task.stack = kernel_stack;
+    }
+    task.process = process;
+
+    task.fs_base = process.tcb_base;
+    msr.write(msr.MSR_FSBASE, process.tcb_base);
+    const new_frame = arch.registers.Frame{
+        .rflags = 0x202, // IF=1 so interrupts still fire
+        .rip = process.entry,
+        .rsp = process.stack_top,
+        .rbp = 0,
+    };
+    const kstack_top = @intFromPtr(task.stack.ptr) + task.stack.len;
+    gdt.tss.rsp0 = kstack_top;
+    arch.syscall.kernel_rsp = kstack_top;
+
+    root.dev.tty0.fdInit(&process.fd_table);
+    root.dev.tty0.get().foreground_task = task.id;
+
+    const new_simd = comptime initialSimdState();
+    task.simd = new_simd;
+
+    log.debug("Switching to process virtual mem", .{});
+    process.vmem.switchTo(); // switch to the new process's virtual memory before entering user mode
+    // IMPORTANT! make sure everything is freed before switching to new process since we replacing
+    log.debug("Entering user mode", .{});
+    arch.registers.enterUserMode(&new_frame, &task.simd);
 }
 
 /// NOTE: also sets id
