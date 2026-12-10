@@ -64,6 +64,15 @@ zig build
 
 ## Running
 
+`zig build` produces `zig-out/bin/lazyos.img`. Use `zig build -Dvdi=true`
+to also produce `zig-out/bin/lazyos.vdi`, which can be attached as a VirtualBox virtual hard disk.
+
+Use `zig build -Dvdi=true -Dpreserve-uuid=true` to keep the existing installed
+VDI's UUID, so VirtualBox keeps its disk attachment after rebuilding. This option
+requires Python 3. If no VDI exists yet, a new UUID is generated. Power off the VM
+before rebuilding its disk. Rebuilding replaces the disk contents, including guest changes;
+use this with a standalone disk without VirtualBox snapshots.
+
 Run LazyOS using QEMU:
 
 ```bash

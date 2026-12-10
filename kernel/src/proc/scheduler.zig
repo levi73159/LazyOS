@@ -566,6 +566,10 @@ pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
     if (args.len == 0 or args[0].len == 0) {
         return error.InvalidArgument;
     }
+    if (!FS.isInitialized()) {
+        log.err("Cannot exec {s}: no root filesystem is mounted", .{args[0]});
+        return error.FileSystemUnavailable;
+    }
     const task = getCurrentTask();
     if (task.process != null) {
         log.err("Kernel tasks only!", .{});

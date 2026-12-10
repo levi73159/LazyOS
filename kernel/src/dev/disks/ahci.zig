@@ -59,6 +59,37 @@ const BUS_MASTER = 1 << 2;
 const MEMORY_SPACE = 1 << 1;
 const IO_SPACE = 1 << 0;
 
+var command_tsc_hz: u64 = 0;
+
+fn readTsc() u64 {
+    var low: u32 = undefined;
+    var high: u32 = undefined;
+    asm volatile ("lfence; rdtsc"
+        : [low] "={eax}" (low),
+          [high] "={edx}" (high),
+        :
+        : .{ .memory = true });
+    return (@as(u64, high) << 32) | low;
+}
+
+// Calibrate while timer interrupts are enabled. Commands can then time out
+// even when the caller masks interrupts to protect its DMA buffers.
+fn initCommandClock() !void {
+    const frequency = pit.getFrequency();
+    if (frequency == 0 or io.getFlags() & (1 << 9) == 0)
+        return error.TimerUnavailable;
+
+    const before = pit.ticks();
+    while (pit.ticks() == before) asm volatile ("pause");
+    const start_tick = pit.ticks();
+    const start_tsc = readTsc();
+    const sample_ticks = @max(@as(u64, 1), frequency / 20);
+    while (pit.ticks() -% start_tick < sample_ticks) asm volatile ("pause");
+    const elapsed_ticks = pit.ticks() -% start_tick;
+    command_tsc_hz = (readTsc() -% start_tsc) * frequency / elapsed_ticks;
+    if (command_tsc_hz == 0) return error.TimerUnavailable;
+}
+
 fn findAHCI() ?*const pci.FoundDevice {
     const device = pci.find(.mass_storage, 0x06);
     if (device == null) log.warn("No AHCI device found", .{});
@@ -79,6 +110,7 @@ pub fn init(allocator: mem.Allocator, port_buf: *[32]?Port) ![]?Port {
 
     const hba_mem: *volatile hba.Mem = @ptrFromInt(abar_virt);
     log.debug("Found AHCI at 0x{x}", .{abar_virt});
+    try initCommandClock();
 
     const cabaiblties_reg = hba_mem.host_cap;
     if (!cabaiblties_reg.dma_64adressable) return error.MustSupport64BitDMA;
@@ -313,7 +345,7 @@ pub fn readSectors(port: *const Port, lba: u48, buf: []Sector) DiskError!usize {
     const MAX_MEM_PER_ENTRY = 4 * 1024 * 1024; // 4MB per PRDT entry
 
     const prdt_count: u16 = @intCast((total_bytes + MAX_MEM_PER_ENTRY - 1) / MAX_MEM_PER_ENTRY);
-    header.fis_len = @sizeOf(fis.RegH2D) / 4; // in DWRODS
+    header.fis_len = @bitSizeOf(fis.RegH2D) / 32; // Wire length in DWORDs; packed storage includes padding.
     header.write = false;
     header.prdtl = prdt_count;
     header.prdbc = 0;
@@ -377,7 +409,7 @@ fn writeSectorsChunk(port: *const Port, lba: u48, buf: []const Sector) DiskError
     const MAX_MEM_PER_ENTRY = 4 * 1024 * 1024; // 4MB per PRDT entry
 
     const prdt_count: u16 = @intCast((total_bytes + MAX_MEM_PER_ENTRY - 1) / MAX_MEM_PER_ENTRY);
-    header.fis_len = @sizeOf(fis.RegH2D) / 4; // in DWRODS
+    header.fis_len = @bitSizeOf(fis.RegH2D) / 32; // Wire length in DWORDs; packed storage includes padding.
     header.write = true;
     header.prdtl = prdt_count;
     header.prdbc = 0;
@@ -488,19 +520,31 @@ fn sendCommandATAPI(table: *CommandTable, lba: u48, buf: []Sector) void {
 }
 
 fn issueCommand(port: *volatile hba.Port, slot: u16) !void {
-    var spin: u32 = 0;
+    const timeout_cycles = command_tsc_hz * 10; // Ten seconds per phase.
+    var start = readTsc();
     while (port.task_file_data & (ATA_DEV_BUSY | ATA_DEV_DRQ) != 0) {
-        spin += 1;
-        if (spin >= 1_000_000) return error.PortHung;
+        if (readTsc() -% start >= timeout_cycles) {
+            log.err("AHCI device stayed busy: TFD={x} CI={x} IS={x} SERR={x} CMD={x}", .{
+                port.task_file_data, port.cmd_issue, port.int_status, port.sata_error, port.cmd,
+            });
+            return error.PortHung;
+        }
+        asm volatile ("pause");
     }
 
     port.cmd_issue = @as(u32, 1) << @intCast(slot); // issue a command
 
-    spin = 0;
-    while (true) : (spin += 1) {
+    start = readTsc();
+    while (true) {
         if (port.cmd_issue & (@as(u32, 1) << @intCast(slot)) == 0) break; // done
         if (port.int_status & hba.PxIS_TFES != 0) return error.TaskFileError;
-        if (spin >= 1_000_000) return error.PortHung;
+        if (readTsc() -% start >= timeout_cycles) {
+            log.err("AHCI command timed out: slot={d} TFD={x} CI={x} IS={x} SERR={x} CMD={x}", .{
+                slot, port.task_file_data, port.cmd_issue, port.int_status, port.sata_error, port.cmd,
+            });
+            return error.PortHung;
+        }
+        asm volatile ("pause");
     }
 
     if (port.int_status & hba.PxIS_TFES != 0) return error.TaskFileError;
@@ -523,7 +567,7 @@ pub fn identify(port: *const Port, buf: []u16) !void {
     const headers: [*]CommandHeader = @ptrFromInt(cmd_list_virt);
     const header = &headers[slot];
 
-    header.fis_len = @sizeOf(fis.RegH2D) / 4;
+    header.fis_len = @bitSizeOf(fis.RegH2D) / 32; // IDENTIFY also uses a 20-byte (5-DWORD) register FIS.
     header.write = false;
     header.prdtl = 1;
     header.atapi = port.type == .satapi;

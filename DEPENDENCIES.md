@@ -24,6 +24,7 @@ sudo apt-get install -y \
   xorriso \
   imagemagick \
   qemu-system-x86 \
+  qemu-utils \
   ovmf
 ```
 
@@ -33,7 +34,7 @@ sudo apt-get install -y \
 
 ```sh
 # official repos
-sudo pacman -S --needed nasm musl mtools dosfstools libisoburn imagemagick qemu-system-x86 edk2-ovmf
+sudo pacman -S --needed nasm musl mtools dosfstools libisoburn imagemagick qemu-system-x86 qemu-img edk2-ovmf
 # AUR
 yay -S --needed genext2fs
 ```
@@ -50,6 +51,8 @@ yay -S --needed genext2fs
 | `xorriso`          | `libisoburn`      | ISO image creation (`xorriso`) |
 | `imagemagick`      | `imagemagick`     | converting `assets/*.png` UI assets to `.tga` |
 | `qemu-system-x86`  | `qemu-system-x86` | running the OS (`zig build run`) |
+| `qemu-utils`       | `qemu-img`        | optional VDI conversion (`-Dvdi=true`) |
+| `python3`          | `python`          | optional VDI UUID preservation (`-Dpreserve-uuid=true`) |
 | `ovmf`             | `edk2-ovmf`       | UEFI firmware for QEMU (we boot via OVMF, not BIOS) |
 
 > Note: ImageMagick **6** (common on Ubuntu) only ships `convert`, but the build
@@ -69,8 +72,9 @@ make -C limine                            # build the host `limine` binary
 ## Build & run
 
 ```sh
-zig build              # build kernel + bootable image -> zig-out/bin/lazyos.img
-zig build make-image   # build the disk image only
+zig build              # build kernel + zig-out/bin/lazyos.img
+zig build -Dvdi=true    # also build zig-out/bin/lazyos.vdi
+zig build make-image   # build the disk image
 ```
 
 Run under QEMU with the OVMF (UEFI) firmware; the kernel logs to COM1:

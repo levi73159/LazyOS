@@ -9,7 +9,7 @@ pub const Image = struct {
     step: *std.Build.Step,
 };
 
-pub fn make(b: *std.Build, kernel: *std.Build.Step.Compile, programs: Programs, converted: ConvertedAssets) Image {
+pub fn make(b: *std.Build, kernel: *std.Build.Step.Compile, programs: Programs, converted: ConvertedAssets, vdi: bool, preserve_uuid: bool) Image {
     const img_root = "root";
 
     const files = b.addWriteFiles();
@@ -44,9 +44,22 @@ pub fn make(b: *std.Build, kernel: *std.Build.Step.Compile, programs: Programs, 
     const install_kernel = b.addInstallArtifact(kernel, .{});
     install_img.step.dependOn(&install_kernel.step);
 
-    const step = b.step("make-image", "Build the ISO image");
+    const step = b.step("make-image", "Build the raw disk image (also VDI with -Dvdi=true)");
     b.getInstallStep().dependOn(step);
     step.dependOn(&install_img.step);
+    if (vdi) {
+        const make_vdi = if (preserve_uuid) b.addSystemCommand(&.{"python3"}) else b.addSystemCommand(&.{ "qemu-img", "convert", "-f", "raw", "-O", "vdi" });
+        if (preserve_uuid) {
+            make_vdi.addFileArg(b.path("scripts/make_vdi.py"));
+            // Read the currently installed identity on every build, including cache hits.
+            make_vdi.has_side_effects = true;
+        }
+        make_vdi.addFileArg(img_out);
+        const vdi_out = make_vdi.addOutputFileArg("lazyos.vdi");
+        if (preserve_uuid) make_vdi.addDirectoryArg(b.graph.path(.install_bin, ""));
+        const install_vdi = b.addInstallFileWithDir(vdi_out, .bin, "lazyos.vdi");
+        step.dependOn(&install_vdi.step);
+    }
 
     return Image{ .path = img_out, .step = step };
 }

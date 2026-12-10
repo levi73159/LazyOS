@@ -40,7 +40,7 @@ pub fn build(b: *std.Build) void {
     const converted = assets.convert(b);
     const programs = prgs.make(b, options);
     check.dependOn(programs.check);
-    const img = image.make(b, kernel_exe, programs, converted);
+    const img = image.make(b, kernel_exe, programs, converted, options.vdi, options.preserve_uuid);
 
     qemu.addSteps(b, options, img);
 }
