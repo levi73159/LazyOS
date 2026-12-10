@@ -509,7 +509,8 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const new_process = try allocator.create(Process);
     errdefer allocator.destroy(new_process);
-    new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
+    // new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
+    new_process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = process.cwd.path, .fs = process.cwd.fs }, .load_bias = 0 });
     errdefer new_process.deinit(allocator);
 
     const flags = io.disableInterrupts();
@@ -604,7 +605,7 @@ pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
         };
         defer allocator.free(data);
 
-        process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = "/", .fs = &fs.inner });
+        process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = "/", .fs = &fs.inner }, .load_bias = 0 });
     }
     errdefer process.deinit(allocator);
 

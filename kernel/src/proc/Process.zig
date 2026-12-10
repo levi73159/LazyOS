@@ -221,10 +221,22 @@ pub fn updateCWD(self: *Self, allocator: std.mem.Allocator, new: []const u8) !vo
     return self.cwd.updateCWD(allocator, new);
 }
 
+const CWD = struct {
+    fs: *FS.AnyFs,
+    path: []const u8,
+};
+
+const LoadOptions = struct {
+    args: []const []const u8,
+    env: []const []const u8,
+    cwd: CWD,
+    load_bias: usize,
+};
+
 /// Borrows data for this call only; ownership stays with the caller.
 /// ELF segments and TLS are copied into separately owned process memory.
 /// The caller may free data after this function returns, on success or failure.
-pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []const u8, env: []const []const u8, cwd: struct { fs: *FS.AnyFs, path: []const u8 }) !Self {
+pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOptions) !Self {
     log.debug("Loading, elf", .{});
     var reader: std.Io.Reader = std.Io.Reader.fixed(data);
     const header = try elf.Header.read(&reader);
@@ -272,13 +284,13 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
         switch (ph.type) {
             .LOAD => {
                 if (!first_load_seen) {
-                    const mapped_virt = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
-                    phdr_vaddr = (ph.vaddr - ph.offset) + header.phoff;
+                    const mapped_virt = std.mem.alignBackward(u64, ph.vaddr + options.load_bias, paging.PAGE_SIZE);
+                    phdr_vaddr = (ph.vaddr - ph.offset) + header.phoff + options.load_bias;
                     first_load_seen = true;
                     first_load_mapped_addr = mapped_virt;
                 }
-                end_addr = @max(end_addr, ph.vaddr + ph.memsz, paging.PAGE_SIZE);
-                try ptLoad(allocator, ph, data, &regions, &vmem);
+                end_addr = @max(end_addr, ph.vaddr + ph.memsz + options.load_bias, paging.PAGE_SIZE);
+                try ptLoad(allocator, ph, data, &regions, &vmem, options.load_bias);
             },
             .TLS => {
                 log.info("Tls segment found at V{x}, phys {x}", .{ ph.vaddr, ph.paddr });
@@ -291,7 +303,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
                 tls_filesz = ph.filesz;
                 tls_align = ph.@"align";
                 tls_offset = ph.offset;
-                tls_vaddr = ph.vaddr;
+                tls_vaddr = ph.vaddr + options.load_bias;
             },
             else => {},
         }
@@ -317,7 +329,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
         .phent = header.phentsize,
         .phnum = header.phnum,
         .interp_base = 0,
-    }, allocator, args, env);
+    }, allocator, options.args, options.env);
 
     // we need to align the end address to a page boundary
     // then we add one page since we will use the first page as a guard page
@@ -364,7 +376,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
     log.info("tcb_addr={x}", .{tcb_addr});
 
     return Self{
-        .entry = header.entry,
+        .entry = header.entry + options.load_bias,
         .stack_top = user_sp,
         .regions = regions,
         .vmem = vmem,
@@ -373,7 +385,7 @@ pub fn loadElf(data: []const u8, allocator: std.mem.Allocator, args: []const []c
         .tls_base = USER_TLS_BASE,
         .tls_size = tls_total_size,
         .tcb_base = tcb_addr,
-        .cwd = try .open(allocator, cwd.fs, cwd.path),
+        .cwd = try .open(allocator, options.cwd.fs, options.cwd.path),
     };
 }
 
@@ -425,11 +437,12 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
     }
 }
 
-fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64.Phdr, data: []const u8, regions: *std.ArrayList(MemoryRegion), vmem: *VirtualSpace) !void {
+fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64.Phdr, data: []const u8, regions: *std.ArrayList(MemoryRegion), vmem: *VirtualSpace, load_bais: usize) !void {
     if (ph.memsz == 0) return; // don't load it
 
-    const aligned_vaddr = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
-    const offset = ph.vaddr - aligned_vaddr;
+    const vaddr = ph.vaddr + load_bais;
+    const aligned_vaddr = std.mem.alignBackward(u64, vaddr, paging.PAGE_SIZE);
+    const offset = vaddr - aligned_vaddr;
 
     const total_size = std.mem.alignForward(
         u64,
