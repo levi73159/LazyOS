@@ -623,7 +623,7 @@ pub fn openFile(self: *Self, cwd: ?*const FileHandle, path: []const u8) !FileHan
             .size = inode.inode.size(),
             .pos = 0,
             .ctx = inode.number,
-            .flags = .{ .readable = true, .executable = true, .writable = true, .seekable = true },
+            .flags = .{ .readable = true, .executable = true, .writeable = true, .seekable = true },
             .opened = true,
             .metadata = extractMetadata(inode, self.block_size, self.device_id),
         };

@@ -25,7 +25,7 @@ const metadata: root.fs.FileSystem.Metadata = .{
 pub const stdout: File = .{
     .private = &tty,
     .handle = .{
-        .flags = .{ .writable = true, .readable = false, .seekable = false, .executable = false },
+        .flags = .{ .writeable = true, .readable = false, .seekable = false, .executable = false },
         .ctx = 0,
         .size = 0,
         .opened = true,
@@ -38,7 +38,7 @@ pub const stdout: File = .{
 pub const stdin: File = .{
     .private = &tty,
     .handle = .{
-        .flags = .{ .writable = false, .readable = true, .seekable = false, .executable = false },
+        .flags = .{ .writeable = false, .readable = true, .seekable = false, .executable = false },
         .ctx = 0,
         .size = 0,
         .opened = true,
@@ -51,7 +51,7 @@ pub const stdin: File = .{
 pub const stderr: File = .{
     .private = &tty,
     .handle = .{
-        .flags = .{ .writable = true, .readable = false, .seekable = false, .executable = false },
+        .flags = .{ .writeable = true, .readable = false, .seekable = false, .executable = false },
         .ctx = 0,
         .size = 0,
         .opened = true,

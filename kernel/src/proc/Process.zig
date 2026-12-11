@@ -16,6 +16,8 @@ pub const USER_STACK_SIZE = 1024 * 1024; // 1MB
 pub const USER_STACK_USABLE = USER_STACK_TOP - 0x1000; // rsp starts here
 pub const USER_MEM_MAP_BASE = 0x0000_7000_0000_0000; // MMAP base grows down
 pub const USER_TLS_BASE = 0x0000_6000_0000_0000;
+pub const INTERPRETER_BASE: u64 = 0x0000_4000_0000_0000;
+pub const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
 const Self = @This();
 
@@ -187,6 +189,30 @@ pub const FdTable = struct {
     }
 };
 
+const LoadedElf = struct {
+    entry: u64,
+    load_bias: u64,
+
+    mapped_start: u64, // lowest mapped paged address
+    mapped_end: u64, // highest mapped paged address
+
+    phdr_vaddr: u64, // User address of program header table
+    phent: u16,
+    phnum: u16,
+
+    interp_path: ?[]const u8 = null, // borrowed path (not owned or allocated memory, uses the original ELF data)
+
+    tls: ?LoadedTLS = null,
+};
+
+const LoadedTLS = struct {
+    vaddr: u64, // relocated tls template addr
+    file_offset: u64,
+    filesz: u64,
+    memsz: u64,
+    alignment: u64,
+};
+
 entry: u64,
 stack_top: u64,
 vmem: VirtualSpace,
@@ -238,11 +264,219 @@ const LoadOptions = struct {
 /// The caller may free data after this function returns, on success or failure.
 pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOptions) !Self {
     log.debug("Loading, elf", .{});
-    var reader: std.Io.Reader = std.Io.Reader.fixed(data);
-    const header = try elf.Header.read(&reader);
 
     var regions = try std.ArrayList(MemoryRegion).initCapacity(allocator, 3); // we know there will be at least 3 (code, data, stack)
-    errdefer regions.deinit(allocator);
+    // Once appended, each allocation belongs to this list until a successful return.
+    errdefer {
+        for (regions.items) |region|
+            pmem.user().freePages(region.phys, region.page_count);
+        regions.deinit(allocator);
+    }
+
+    var vmem = paging.createUserVmem();
+    // Runs before the frame cleanup above; this frees page tables, not leaf frames.
+    errdefer vmem.safeDeinit();
+
+    // Reserve the stack and guard before either ELF image can occupy their addresses.
+    const stack_bottom = USER_STACK_TOP - USER_STACK_SIZE;
+    try vmem.regions.put(allocator, "user stack", .{
+        .name = "user stack",
+        .start = stack_bottom - paging.PAGE_SIZE,
+        .end = USER_STACK_TOP,
+    });
+
+    // Static TLS is allocated after mapping the images. Reserve its complete range now.
+    var reader: std.Io.Reader = .fixed(data);
+    const header = try elf.Header.read(&reader);
+    var has_interpreter = false;
+    var tls_memsz: ?u64 = null;
+    var ph_iter = header.iterateProgramHeadersBuffer(data);
+    while (try ph_iter.next()) |ph| {
+        if (ph.type == .INTERP) has_interpreter = true;
+        if (ph.type == .TLS) tls_memsz = @max(tls_memsz orelse 0, ph.memsz);
+    }
+    if (!has_interpreter) if (tls_memsz) |memsz| {
+        const tls_end = std.math.add(u64, USER_TLS_BASE, try tlsAllocationSize(memsz)) catch return error.InvalidElf;
+        if (tls_end > stack_bottom - paging.PAGE_SIZE) return error.InvalidElf;
+        try vmem.regions.put(allocator, "user TLS", .{
+            .name = "user TLS",
+            .start = USER_TLS_BASE,
+            .end = tls_end,
+        });
+    };
+
+    const fs = root.fs.FileSystem.getGlobal();
+
+    const app = try mapElf(allocator, data, &vmem, &regions, options.load_bias, .EXEC);
+    const interp: ?LoadedElf = if (app.interp_path) |path| blk: {
+        var interp_file = try fs.open(path);
+        defer interp_file.close();
+
+        const interp_data = try interp_file.readAlloc(allocator);
+        defer allocator.free(interp_data);
+
+        const interp = try mapElf(allocator, interp_data, &vmem, &regions, INTERPRETER_BASE, .DYN);
+
+        if (interp.interp_path) |path2| {
+            log.err("Interpreter {s} has an interpreter {s}, which is not supported", .{ path, path2 });
+            return error.InvalidInterpreter;
+        }
+
+        break :blk interp;
+    } else null;
+
+    const stack_pages = (USER_STACK_SIZE + paging.PAGE_SIZE - 1) / paging.PAGE_SIZE;
+    const stack_phys = try pmem.user().allocPages(stack_pages);
+
+    regions.append(allocator, .{
+        .phys = stack_phys,
+        .page_count = stack_pages,
+    }) catch |err| {
+        // Not tracked yet, so the outer cleanup cannot release this allocation.
+        pmem.user().freePages(stack_phys, stack_pages);
+        return err;
+    };
+
+    vmem.mapRange(stack_bottom, stack_phys, USER_STACK_SIZE, .{ .present = true, .user = true, .writeable = true, .execute_disable = true });
+    vmem.addRegion2(allocator, "user stack", stack_bottom, USER_STACK_TOP);
+    vmem.addGuardPage(allocator, "user stack overflow", stack_bottom - 4096);
+
+    const user_sp = loadStack(stack_phys, ElfInfo{
+        .entry = app.entry,
+        .phdr_vaddr = app.phdr_vaddr,
+        .phent = app.phent,
+        .phnum = app.phnum,
+        .interp_base = if (interp) |i| i.load_bias else 0,
+    }, allocator, options.args, options.env);
+
+    // we need to align the end address to a page boundary
+    // then we add one page since we will use the first page as a guard page
+    const aligned_end_addr = std.math.add(u64, app.mapped_end, paging.PAGE_SIZE) catch return error.InvalidElf;
+    if (aligned_end_addr > USER_SPACE_END) return error.InvalidElf;
+    if (vmem.get(app.mapped_end, false, false) != null or
+        vmem.getGuardPage(app.mapped_end) != null or
+        vmem.findRegion(app.mapped_end) != null)
+    {
+        log.err("ELF brk guard overlaps reserved or mapped memory at {x}", .{app.mapped_end});
+        return error.InvalidElf;
+    }
+
+    vmem.addGuardPage(allocator, "brk end", aligned_end_addr - paging.PAGE_SIZE);
+
+    var tls_total_size: usize = 0;
+    var tcb_addr: usize = 0;
+    if (interp == null) if (app.tls) |tls| {
+        // // allocate tls:
+        const tls_size = tls.memsz;
+        tls_total_size = try tlsAllocationSize(tls_size);
+        // The checked allocation-size calculation above also bounds this alignment.
+        const tcb_offset = std.mem.alignForward(usize, tls_size, @alignOf(Tcb));
+
+        const tls_pages = tls_total_size / paging.PAGE_SIZE;
+        const tls_phys = try pmem.user().allocPages(tls_pages);
+
+        regions.append(allocator, .{
+            .phys = tls_phys,
+            .page_count = tls_pages,
+        }) catch |err| {
+            pmem.user().freePages(tls_phys, tls_pages);
+            return err;
+        };
+
+        const tls_virt = bootinfo.toVirtualHHDM(tls_phys);
+        const tls_mem_ptr: [*]u8 = @ptrFromInt(tls_virt);
+
+        const tls_memory = tls_mem_ptr[0..tls_total_size];
+
+        @memset(tls_memory, 0);
+
+        if (tls.filesz > 0) {
+            const src = data[tls.file_offset..][0..tls.filesz];
+            @memcpy(tls_memory[0..src.len], src);
+        }
+
+        vmem.mapRange(USER_TLS_BASE, tls_phys, tls_total_size, .{ .present = true, .user = true, .writeable = true, .execute_disable = true });
+
+        const tcb_phys = tls_phys + tcb_offset;
+        tcb_addr = USER_TLS_BASE + tcb_offset;
+        const tcb: *Tcb = @ptrFromInt(bootinfo.toVirtualHHDM(tcb_phys));
+        tcb.self = tcb_addr;
+
+        log.info("tls_vaddr={x}", .{tls.vaddr});
+        log.info("tls_base={x}", .{USER_TLS_BASE});
+        log.info("tls_size={x}", .{tls_size});
+        log.info("tcb_offset={x}", .{tcb_offset});
+        log.info("tcb_addr={x}", .{tcb_addr});
+    };
+
+    return Self{
+        .entry = if (interp) |i| i.entry else app.entry,
+        .stack_top = user_sp,
+        .regions = regions,
+        .vmem = vmem,
+        .brk_base = aligned_end_addr,
+        .brk_current = aligned_end_addr,
+        .tls_base = USER_TLS_BASE,
+        .tls_size = tls_total_size,
+        .tcb_base = tcb_addr,
+        .cwd = try .open(allocator, options.cwd.fs, options.cwd.path),
+    };
+}
+
+fn tlsAllocationSize(memsz: u64) error{InvalidElf}!usize {
+    const padded = std.math.add(u64, memsz, @alignOf(Tcb) - 1) catch return error.InvalidElf;
+    const tcb_offset = std.mem.alignBackward(u64, padded, @alignOf(Tcb));
+    const total = std.math.add(u64, tcb_offset, @sizeOf(Tcb)) catch return error.InvalidElf;
+    const rounded = std.math.add(u64, total, paging.PAGE_SIZE - 1) catch return error.InvalidElf;
+    return std.mem.alignBackward(u64, rounded, paging.PAGE_SIZE);
+}
+
+const ElfSegmentRange = struct {
+    vaddr: u64,
+    start: u64,
+    end: u64, // Exclusive, rounded up to a page boundary.
+};
+
+fn elfSegmentRange(ph: elf.Elf64.Phdr, data_len: usize, load_bias: usize) error{InvalidElf}!ElfSegmentRange {
+    if (ph.filesz > ph.memsz or ph.offset > data_len or ph.filesz > data_len - ph.offset)
+        return error.InvalidElf;
+
+    const vaddr = std.math.add(u64, ph.vaddr, load_bias) catch return error.InvalidElf;
+    const end = std.math.add(u64, vaddr, ph.memsz) catch return error.InvalidElf;
+    if (vaddr >= USER_SPACE_END or end > USER_SPACE_END)
+        return error.InvalidElf;
+
+    const alignment = ph.@"align";
+    if (alignment > 1) {
+        if (!std.math.isPowerOfTwo(alignment)) return error.InvalidElf;
+        if (ph.vaddr % alignment != ph.offset % alignment or load_bias % alignment != 0)
+            return error.InvalidElf;
+    }
+    if (vaddr % paging.PAGE_SIZE != ph.offset % paging.PAGE_SIZE)
+        return error.InvalidElf;
+
+    const start = std.mem.alignBackward(u64, vaddr, paging.PAGE_SIZE);
+    // Reject mappings covering the null page, not just an exact null address.
+    if (ph.memsz != 0 and start == 0) return error.InvalidElf;
+
+    const rounded_end = std.math.add(u64, end, paging.PAGE_SIZE - 1) catch return error.InvalidElf;
+    return .{
+        .vaddr = vaddr,
+        .start = start,
+        .end = std.mem.alignBackward(u64, rounded_end, paging.PAGE_SIZE),
+    };
+}
+
+fn mapElf(allocator: std.mem.Allocator, data: []const u8, vmem: *VirtualSpace, regions: *std.ArrayList(MemoryRegion), load_bias: usize, @"type": std.elf.ET) !LoadedElf {
+    var first_load_seen = false;
+    var first_load_mapped_addr: usize = 0;
+
+    var tls: ?LoadedTLS = null;
+
+    var end_addr: u64 = 0;
+
+    var reader: std.Io.Reader = std.Io.Reader.fixed(data);
+    const header = try elf.Header.read(&reader);
 
     if (header.machine != .X86_64) {
         log.err("Unsupported machine type: {s}", .{@tagName(header.machine)});
@@ -250,27 +484,39 @@ pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOpti
     }
 
     if (!header.is_64) return error.Not64Bit;
+    if (header.type != @"type") {
+        log.err("Invalid header type, expected {s}(0x{x}), found {s}(0x{x})", .{
+            std.enums.tagName(std.elf.ET, @"type") orelse "Unknown",
+            @backingInt(@"type"),
+            std.enums.tagName(std.elf.ET, header.type) orelse "Unknown",
+            @backingInt(header.type),
+        });
 
-    var vmem = paging.createUserVmem();
+        return error.InvalidElf;
+    }
 
-    var first_load_seen = false;
-    var phdr_vaddr: u64 = 0;
-    var first_load_mapped_addr: usize = 0;
+    const entry = std.math.add(u64, header.entry, load_bias) catch return error.InvalidElf;
+    if (entry == 0 or entry >= USER_SPACE_END) return error.InvalidElf;
 
-    var tls_memz: u64 = 0;
-    var tls_align: u64 = 0;
-    var tls_filesz: u64 = 0;
-    var tls_offset: u64 = 0;
-    var tls_vaddr: u64 = 0;
+    const phdr_size = std.math.mul(u64, header.phnum, header.phentsize) catch return error.InvalidElf;
+    const phdr_end = std.math.add(u64, header.phoff, phdr_size) catch return error.InvalidElf;
 
-    var end_addr: u64 = 0;
+    if (phdr_size == 0 or phdr_end > data.len) return error.InvalidElf;
 
+    var phdr_vaddr: ?u64 = null;
+
+    // Validate segment addresses before allocating or mapping any of this image.
+    var validation_iter = header.iterateProgramHeadersBuffer(data);
+    while (try validation_iter.next()) |ph| {
+        if (ph.type == .LOAD or ph.type == .TLS)
+            _ = try elfSegmentRange(ph, data.len, load_bias);
+    }
+
+    var interpter_path: ?[]const u8 = null;
+
+    var entry_validated = false;
     var ph_iter = header.iterateProgramHeadersBuffer(data);
     while (try ph_iter.next()) |ph| {
-        if (ph.memsz < ph.filesz) {
-            log.err("ph.memsz < ph.filesz, {d} < {d}", .{ ph.memsz, ph.filesz });
-            return error.InvalidElf;
-        }
         if (ph.type == .LOAD or ph.type == .TLS) {
             if (ph.offset > data.len) {
                 log.err("ELF segment offset {d} exceeds file size {d}", .{ ph.offset, data.len });
@@ -283,109 +529,117 @@ pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOpti
         }
         switch (ph.type) {
             .LOAD => {
-                if (!first_load_seen) {
-                    const mapped_virt = std.mem.alignBackward(u64, ph.vaddr + options.load_bias, paging.PAGE_SIZE);
-                    phdr_vaddr = (ph.vaddr - ph.offset) + header.phoff + options.load_bias;
-                    first_load_seen = true;
-                    first_load_mapped_addr = mapped_virt;
+                if (ph.memsz < ph.filesz) {
+                    log.err("ph.memsz < ph.filesz, {d} < {d}", .{ ph.memsz, ph.filesz });
+                    return error.InvalidElf;
                 }
-                end_addr = @max(end_addr, ph.vaddr + ph.memsz + options.load_bias, paging.PAGE_SIZE);
-                try ptLoad(allocator, ph, data, &regions, &vmem, options.load_bias);
+
+                const range = try elfSegmentRange(ph, data.len, load_bias);
+                if (ph.memsz == 0) continue;
+                const seg_start = range.start;
+                const seg_end = range.end;
+
+                if (seg_start >= USER_SPACE_END or seg_end > USER_SPACE_END) {
+                    log.err("ELF segment range {x}-{x} exceeds user space limit {x}", .{ seg_start, seg_end, USER_SPACE_END });
+                    return error.InvalidElf;
+                }
+
+                if (!entry_validated and entry >= seg_start and entry < seg_end and ph.flags.X) {
+                    entry_validated = true;
+                }
+
+                const file_end = ph.offset + ph.filesz;
+
+                if (header.phoff >= ph.offset and phdr_end <= file_end) {
+                    const offset_in_seg = header.phoff - ph.offset;
+
+                    phdr_vaddr = std.math.add(u64, range.vaddr, offset_in_seg) catch return error.InvalidElf;
+                }
+
+                if (!first_load_seen) {
+                    first_load_seen = true;
+                    first_load_mapped_addr = seg_start;
+                } else {
+                    first_load_mapped_addr = @min(first_load_mapped_addr, seg_start);
+                }
+
+                end_addr = @max(end_addr, seg_end);
+                try ptLoad(allocator, ph, data, regions, vmem, load_bias);
             },
             .TLS => {
+                if (ph.memsz < ph.filesz) {
+                    log.err("ph.memsz < ph.filesz, {d} < {d}", .{ ph.memsz, ph.filesz });
+                    return error.InvalidElf;
+                }
+
                 log.info("Tls segment found at V{x}, phys {x}", .{ ph.vaddr, ph.paddr });
                 log.info("TLS memsz={x} filesz={x} align={x}", .{
                     ph.memsz,
                     ph.filesz,
                     ph.@"align",
                 });
-                tls_memz = ph.memsz;
-                tls_filesz = ph.filesz;
-                tls_align = ph.@"align";
-                tls_offset = ph.offset;
-                tls_vaddr = ph.vaddr + options.load_bias;
+                tls = .{
+                    .memsz = ph.memsz,
+                    .filesz = ph.filesz,
+                    .alignment = ph.@"align",
+                    .file_offset = ph.offset,
+                    .vaddr = (try elfSegmentRange(ph, data.len, load_bias)).vaddr,
+                };
             },
-            else => {},
+            .INTERP => {
+                if (interpter_path != null or ph.filesz < 2)
+                    return error.InvalidElf;
+
+                if (ph.offset > data.len or ph.filesz > data.len - ph.offset) {
+                    log.err("ELF INTERP segment size {d} at offset {d} exceeds file size {d}", .{ ph.filesz, ph.offset, data.len });
+                    return error.InvalidElf;
+                }
+
+                const bytes = data[ph.offset..][0..ph.filesz];
+                if (bytes[ph.filesz - 1] != 0) {
+                    log.err("ELF INTERP segment is not null-terminated", .{});
+                    return error.InvalidElf;
+                }
+
+                const path = bytes[0 .. ph.filesz - 1];
+                if (std.mem.indexOfScalar(u8, path, 0) != null) {
+                    log.err("ELF INTERP segment contains null byte in the middle", .{});
+                    return error.InvalidElf;
+                }
+
+                interpter_path = path;
+                log.info("ELF INTERP segment: {s}", .{interpter_path.?});
+            },
+            else => {
+                log.warn("Ignoring ELF segment of type 0x{x}", .{@backingInt(ph.type)}); // ??? do we need to log this?
+                continue;
+            },
         }
     }
 
-    const stack_pages = (USER_STACK_SIZE + paging.PAGE_SIZE - 1) / paging.PAGE_SIZE;
-    const stack_phys = try pmem.user().allocPages(stack_pages);
-
-    try regions.append(allocator, .{
-        .phys = stack_phys,
-        .page_count = stack_pages,
-    });
-
-    const stack_bottom = USER_STACK_TOP - USER_STACK_SIZE;
-
-    vmem.mapRange(stack_bottom, stack_phys, USER_STACK_SIZE, .{ .present = true, .user = true, .writeable = true, .execute_disable = true });
-    vmem.addRegion2(allocator, "user stack", stack_bottom, USER_STACK_TOP);
-    vmem.addGuardPage(allocator, "user stack overflow", stack_bottom - 4096);
-
-    const user_sp = loadStack(stack_phys, ElfInfo{
-        .entry = header.entry,
-        .phdr_vaddr = phdr_vaddr,
-        .phent = header.phentsize,
-        .phnum = header.phnum,
-        .interp_base = 0,
-    }, allocator, options.args, options.env);
-
-    // we need to align the end address to a page boundary
-    // then we add one page since we will use the first page as a guard page
-    const aligned_end_addr = std.mem.alignForward(u64, end_addr, paging.PAGE_SIZE) + paging.PAGE_SIZE;
-
-    vmem.addGuardPage(allocator, "brk end", aligned_end_addr - paging.PAGE_SIZE);
-
-    // // allocate tls:
-    const tls_size = tls_memz;
-    const tcb_offset = std.mem.alignForward(usize, tls_size, @alignOf(Tcb));
-    const tls_total_size = std.mem.alignForward(usize, tcb_offset + @sizeOf(Tcb), root.PAGE_SIZE);
-
-    const tls_pages = tls_total_size / paging.PAGE_SIZE;
-    const tls_phys = try pmem.user().allocPages(tls_pages);
-
-    try regions.append(allocator, .{
-        .phys = tls_phys,
-        .page_count = tls_pages,
-    });
-
-    const tls_virt = bootinfo.toVirtualHHDM(tls_phys);
-    const tls_mem_ptr: [*]u8 = @ptrFromInt(tls_virt);
-
-    const tls_memory = tls_mem_ptr[0..tls_total_size];
-
-    @memset(tls_memory, 0);
-
-    if (tls_filesz > 0) {
-        const src = data[tls_offset..][0..tls_filesz];
-        @memcpy(tls_memory[0..src.len], src);
+    if (!entry_validated) {
+        log.err("ELF entry point {x} is not in any executable LOAD segment", .{entry});
+        return error.InvalidElf;
     }
 
-    vmem.mapRange(USER_TLS_BASE, tls_phys, tls_total_size, .{ .present = true, .user = true, .writeable = true, .execute_disable = true });
+    if (!first_load_seen) {
+        log.err("No LOAD segments found in ELF", .{});
+        return error.InvalidElf;
+    }
 
-    const tcb_phys = tls_phys + tcb_offset;
-    const tcb_addr = USER_TLS_BASE + tcb_offset;
-    const tcb: *Tcb = @ptrFromInt(bootinfo.toVirtualHHDM(tcb_phys));
-    tcb.self = tcb_addr;
-
-    log.info("tls_vaddr={x}", .{tls_vaddr});
-    log.info("tls_base={x}", .{USER_TLS_BASE});
-    log.info("tls_size={x}", .{tls_size});
-    log.info("tcb_offset={x}", .{tcb_offset});
-    log.info("tcb_addr={x}", .{tcb_addr});
-
-    return Self{
-        .entry = header.entry + options.load_bias,
-        .stack_top = user_sp,
-        .regions = regions,
-        .vmem = vmem,
-        .brk_base = aligned_end_addr,
-        .brk_current = aligned_end_addr,
-        .tls_base = USER_TLS_BASE,
-        .tls_size = tls_total_size,
-        .tcb_base = tcb_addr,
-        .cwd = try .open(allocator, options.cwd.fs, options.cwd.path),
+    return .{
+        .entry = entry,
+        .load_bias = load_bias,
+        .mapped_start = first_load_mapped_addr,
+        .mapped_end = end_addr,
+        .phdr_vaddr = phdr_vaddr orelse {
+            log.err("ELF program header table not mapped in any LOAD segment", .{});
+            return error.InvalidElf;
+        },
+        .phent = header.phentsize,
+        .phnum = header.phnum,
+        .interp_path = interpter_path,
+        .tls = tls,
     };
 }
 
@@ -438,20 +692,27 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
 }
 
 fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64.Phdr, data: []const u8, regions: *std.ArrayList(MemoryRegion), vmem: *VirtualSpace, load_bais: usize) !void {
+    const range = try elfSegmentRange(ph, data.len, load_bais);
     if (ph.memsz == 0) return; // don't load it
 
-    const vaddr = ph.vaddr + load_bais;
-    const aligned_vaddr = std.mem.alignBackward(u64, vaddr, paging.PAGE_SIZE);
-    const offset = vaddr - aligned_vaddr;
+    const aligned_vaddr = range.start;
+    const offset = range.vaddr - aligned_vaddr;
 
-    const total_size = std.mem.alignForward(
-        u64,
-        ph.memsz + offset,
-        paging.PAGE_SIZE,
-    );
+    const total_size = range.end - range.start;
+
+    // Never silently replace another image, a stack, or a guard/reserved page.
+    // Shared boundary pages between LOAD segments need separate merge support.
+    var page = range.start;
+    while (page < range.end) : (page += paging.PAGE_SIZE) {
+        if (vmem.get(page, false, false) != null or vmem.getGuardPage(page) != null or vmem.findRegion(page) != null) {
+            log.err("ELF segment overlaps existing memory at {x}", .{page});
+            return error.InvalidElf;
+        }
+    }
 
     const pages = total_size / paging.PAGE_SIZE;
     const phys = try pmem.user().allocPages(pages);
+    errdefer pmem.user().freePages(phys, pages);
 
     try regions.append(allocator, .{
         .phys = phys,
@@ -484,7 +745,7 @@ fn ptLoad(allocator: std.mem.Allocator, ph: elf.Elf64.Phdr, data: []const u8, re
         .execute_disable = !ph.flags.X,
     };
 
-    const user_virt = std.mem.alignBackward(u64, ph.vaddr, paging.PAGE_SIZE);
+    const user_virt = aligned_vaddr;
     vmem.mapRange(user_virt, phys, total_size, flags);
 
     const section_name = switch (@as(u32, @bitCast(ph.flags))) {

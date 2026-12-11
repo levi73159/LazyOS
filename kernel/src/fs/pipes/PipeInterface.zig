@@ -226,7 +226,7 @@ pub fn getHandle(end: *const PipeEnd) FS.Handle {
         .opened = true,
         .flags = .{
             .readable = end.kind == .read,
-            .writable = end.kind == .write,
+            .writeable = end.kind == .write,
             .seekable = false,
         },
         .metadata = metadata,

@@ -27,7 +27,7 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         0 => sysvfs.read(frame, &restartable),
         1 => sysvfs.write(frame, &restartable),
         2 => sysvfs.open(frame),
-        257 => sysvfs.openat(frame), // openat — needs real impl for stack traces
+        257 => sysvfs.openat(frame),
         3 => sysvfs.close(frame),
         4 => sysvfs.lstat(frame), // TODO: when we add symlink support we need this function to be a new function that will follow the finall symlink
         5 => sysvfs.fstat(frame),

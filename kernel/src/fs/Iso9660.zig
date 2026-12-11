@@ -525,7 +525,7 @@ fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) anyerror
         .flags = .{
             .readable = !found.entry.isDirectory(),
             .executable = true,
-            .writable = false,
+            .writeable = false,
             .seekable = true,
         },
         .metadata = try self.extractMetadata(&found),

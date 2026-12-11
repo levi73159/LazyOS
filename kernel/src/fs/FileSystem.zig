@@ -131,7 +131,7 @@ pub const Metadata = struct {
 
 pub const FileFlags = packed struct {
     readable: bool = false,
-    writable: bool = false,
+    writeable: bool = false,
     executable: bool = false,
     seekable: bool = false,
     nonblocking: bool = false,

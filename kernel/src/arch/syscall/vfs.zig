@@ -160,12 +160,67 @@ pub fn readv(frame: *SyscallFrame, restartable: *bool) i64 {
 
 // TODO: impl this
 pub fn openat(frame: *SyscallFrame) i64 {
+    const dirfd: i32 = @bitCast(@as(u32, @truncate(frame.rdi)));
+    const pathname_addr = frame.rsi;
+
+    const flags_int: u32 = @truncate(frame.rdx);
+    const mode: u32 = @truncate(frame.r10);
+    _ = mode;
+
+    const process = scheduler.getCurrentProcess() orelse {
+        @branchHint(.cold);
+        log.err("No current process", .{});
+        return errno.EAGAIN;
+    };
+
     var path_buffer: [MAX_PATH]u8 = undefined;
-    const path = copyNTArray(u8, frame.rsi, &path_buffer) catch |err| {
+    const path = copyNTArray(u8, pathname_addr, &path_buffer) catch |err| {
         return if (err == error.TooManyElements) errno.ENAMETOOLONG else errno.EFAULT;
     };
-    log.warn("openat: path={s}", .{path});
-    return errno.ENOENT;
+
+    if (path.len == 0) {
+        log.err("openat: path is empty", .{});
+        return errno.ENOENT;
+    }
+
+    // guard since we storing a pointer and we don't want it to be changed to a invalid handle after we checked it
+    const io_flags = root.io.disableInterrupts();
+    defer root.io.restoreFlags(io_flags);
+
+    const dir_handle: ?*const FS.Handle = if (path[0] != '/') blk: {
+        if (dirfd == std.os.linux.AT.FDCWD) break :blk &process.cwd.handle;
+        if (dirfd > std.math.maxInt(u8) or dirfd < 0) return errno.EBADF;
+        if (process.getFile(@intCast(dirfd))) |file| {
+            if (file.handle.metadata.kind != .directory) return errno.ENOTDIR;
+            break :blk &file.handle;
+        }
+        return errno.EBADF;
+    } else null;
+
+    const flags: std.os.linux.O = @bitCast(flags_int);
+    var file = (if (dir_handle) |handle| FS.getGlobal().openFrom(handle, path) else FS.getGlobal().open(path)) catch |err| return errno.convertErrorToErrno(err);
+
+    if (flags.DIRECTORY and file.handle.metadata.kind != .directory) {
+        file.close();
+        return errno.ENOTDIR;
+    }
+
+    file.handle.flags = .{
+        .nonblocking = flags.NONBLOCK,
+        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
+        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
+        .seekable = true,
+        .executable = false,
+    };
+
+    const fd = process.fd_table.allocAndSet(file) orelse {
+        file.close();
+        return errno.EMFILE;
+    };
+
+    process.fd_table.setFlags2(fd, .{ .close_on_exec = flags.CLOEXEC });
+
+    return @intCast(fd);
 }
 
 pub fn ioctl(frame: *SyscallFrame) i64 {
@@ -190,7 +245,7 @@ pub fn ioctl(frame: *SyscallFrame) i64 {
     }
 
     const info = file.ioctlInfo(@intCast(request)) orelse return errno.ENOTTY;
-    const access: safety.UserAccess = @enumFromInt(@intFromEnum(info.access));
+    const access: safety.UserAccess = @fromBackingInt(@intCast(@backingInt(info.access)));
     if (!validateUserRange(arg, info.size, access)) return errno.EFAULT;
 
     return file.ioctl(@intCast(request), arg) catch |err| {
@@ -214,7 +269,7 @@ pub fn write(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.writable) return errno.EACCES;
+    if (!file.handle.flags.writeable) return errno.EACCES;
     if (count == 0) return 0;
     if (count > std.math.maxInt(isize)) return errno.EINVAL;
     if (!validateUserRange(frame.rsi, count, .read)) return errno.EFAULT;
@@ -246,7 +301,7 @@ pub fn writev(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.writable) return errno.EACCES;
+    if (!file.handle.flags.writeable) return errno.EACCES;
 
     var iov: [MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .read, &iov);
@@ -293,34 +348,21 @@ pub fn open(frame: *SyscallFrame) i64 {
         return errno.EIO;
     };
 
-    switch (flags.ACCMODE) {
-        .RDONLY => {
-            file.handle.flags = .{
-                .readable = true,
-                .writable = false,
-                .executable = false,
-                .seekable = true,
-            };
-        },
-        .WRONLY => {
-            file.handle.flags = .{
-                .readable = false,
-                .writable = true,
-                .executable = false,
-                .seekable = true,
-            };
-        },
-        .RDWR => {
-            file.handle.flags = .{
-                .readable = true,
-                .writable = true,
-                .executable = false,
-                .seekable = true,
-            };
-        },
+    if (flags.DIRECTORY and file.handle.metadata.kind != .directory) {
+        file.close();
+        return errno.ENOTDIR;
     }
 
+    file.handle.flags = .{
+        .nonblocking = flags.NONBLOCK,
+        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
+        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
+        .seekable = true,
+        .executable = false,
+    };
+
     if (process.fd_table.allocAndSet(file)) |fd| {
+        process.fd_table.setFlags2(fd, .{ .close_on_exec = flags.CLOEXEC });
         return fd;
     } else {
         file.close();
@@ -576,11 +618,11 @@ pub fn fcntl(frame: *SyscallFrame) i64 {
             return 0;
         },
         std.os.linux.F.GETFL => {
-            return if (file.handle.flags.readable and file.handle.flags.writable)
+            return if (file.handle.flags.readable and file.handle.flags.writeable)
                 O_RDWR
             else if (file.handle.flags.readable)
                 O_RDONLY
-            else if (file.handle.flags.writable)
+            else if (file.handle.flags.writeable)
                 O_WRONLY
             else
                 0;

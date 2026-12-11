@@ -50,6 +50,8 @@ pub fn rt_sigaction(frame: *Frame) i64 {
     if (action_ptr) |ptr| {
         var action = ptr.*;
 
+        action.flags = @as(u32, @truncate(action.flags));
+
         if (action.flags & ~SUPPORTED_FLAGS != 0) {
             log.err("EINVAL: sigaction.flags(rsi+8={x}) != 0", .{action.flags});
             return errno.EINVAL; // TODO: add process handler support

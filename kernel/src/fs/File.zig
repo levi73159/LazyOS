@@ -93,7 +93,7 @@ pub fn readAll(self: *Self, buf: []u8) Error![]u8 {
 }
 
 pub fn write(self: *Self, buf: []const u8) Error!usize {
-    if (!self.handle.flags.writable) return error.PermissionDenied;
+    if (!self.handle.flags.writeable) return error.PermissionDenied;
     return self.f_ops.write(self, buf);
 }
 
@@ -107,7 +107,7 @@ pub const iovec = struct {
 };
 
 pub fn writev(self: *Self, iovecs: []const iovec) Error!usize {
-    if (!self.handle.flags.writable) return error.PermissionDenied;
+    if (!self.handle.flags.writeable) return error.PermissionDenied;
     if (self.f_ops.writev) |func| return func(self, iovecs);
     var written: u64 = 0;
     for (iovecs) |vec| {

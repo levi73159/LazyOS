@@ -9,12 +9,13 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .root_source_file = b.path("src/main.zig"),
         .single_threaded = true,
+        .link_libc = true,
     });
 
     const exe = b.addExecutable(.{
         .name = "shell",
         .root_module = mod,
-        .linkage = .static,
+        .linkage = .dynamic,
     });
     exe.pie = false;
 
