@@ -3,7 +3,7 @@
 Everything needed to build and run LazyOS on a fresh Linux host.
 
 You can install everything automatically with [`scripts/install-deps.sh`](scripts/install-deps.sh)
-(supports both `apt` and `pacman`/`yay`), or follow the manual steps below.
+(supports both `apt` and `pacman`/`yay`), or follow the manual steps below. (add/fix any missing dependencies in the script if you find any!)
 
 ## Toolchain
 
