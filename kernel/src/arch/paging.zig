@@ -251,9 +251,12 @@ pub fn pageFaultHandler(frame: *arch.registers.InterruptFrame, _: @import("irq.z
     console.printB("\x1b[0m", .{});
 
     if (error_code.user) {
-        const sig = root.proc.signals.sigs.SIGSEGV;
         const scheduler = root.proc.scheduler;
         const process = scheduler.getCurrentProcess().?;
+        const sig = if (process.isFileEofFault(address, error_code.write, error_code.instruction_fetch))
+            root.proc.signals.sigs.SIGBUS
+        else
+            root.proc.signals.sigs.SIGSEGV;
         const index: u6 = @intCast(sig - 1);
         const bit = @as(u64, 1) << index;
 

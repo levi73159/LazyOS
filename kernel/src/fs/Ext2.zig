@@ -700,6 +700,7 @@ pub fn mount(disk: *Disk) !FS.AnyFs {
     var ext2 = try init(disk);
     var anyfs = FS.AnyFs{ .vtable = .{
         .read_file = &vfsReadFile,
+        .read_file_at = &vfsReadFileAt,
         .open_file = &vfsOpenFile,
         .close_file = &vfsCloseFile,
         .stat = &vfsStat,
@@ -788,26 +789,36 @@ fn getBlockPtrCached(self: *Self, inode: *const Inode, index: u32, cache: *Indir
     return cache.si_data[si_offset];
 }
 
-fn vfsReadFile(fs: *FS.AnyFs, handle: *FS.Handle, buf: []u8) !usize {
+fn vfsReadFile(fs: *FS.AnyFs, handle: *FS.Handle, buf: []u8) anyerror!usize {
+    // Sequential reads still advance the handle; positional reads never do.
+    const available = std.math.maxInt(u32) - handle.pos;
+    if (buf.len != 0 and available == 0 and handle.pos < handle.size)
+        return error.InvalidSeek;
+    const n = try vfsReadFileAt(fs, handle, buf[0..@min(buf.len, available)], handle.pos);
+    handle.pos += @intCast(n);
+    return n;
+}
+
+fn vfsReadFileAt(fs: *FS.AnyFs, handle: *const FS.Handle, buf: []u8, offset: u64) anyerror!usize {
     const self: *Self = @ptrCast(@alignCast(&fs.state));
-    if (handle.pos >= handle.size) return 0;
+    if (buf.len == 0 or offset >= handle.size) return 0;
 
     const inode = try self.getInodeNoRef(@intCast(handle.ctx));
-    const remaining = handle.size - handle.pos;
-    const to_read: u32 = @intCast(@min(remaining, buf.len));
+    const remaining = handle.size - offset;
+    const to_read = @min(remaining, buf.len);
 
     const indirect_cache: *IndirectCache = try self.allocator.create(IndirectCache);
     defer self.allocator.destroy(indirect_cache);
 
     indirect_cache.* = .{};
 
-    var done: u32 = 0;
+    var done: usize = 0;
     const scratch: []u8 = try self.allocator.alloc(u8, 4096);
     defer self.allocator.free(scratch);
 
     while (done < to_read) {
-        const abs_pos: u64 = handle.pos + done;
-        const block_index: u32 = @intCast(abs_pos / self.block_size);
+        const abs_pos: u64 = offset + done;
+        const block_index = std.math.cast(u32, abs_pos / self.block_size) orelse return error.InvalidSeek;
         const byte_off: u32 = @intCast(abs_pos % self.block_size);
 
         const first_ptr = try self.getBlockPtrCached(&inode, block_index, indirect_cache);
@@ -833,14 +844,16 @@ fn vfsReadFile(fs: *FS.AnyFs, handle: *FS.Handle, buf: []u8) !usize {
 
         // aligned — detect run of consecutive blocks on disk
         const max_run_blocks = @min(
-            (to_read - done + self.block_size - 1) / self.block_size,
+            1 + (to_read - done - 1) / self.block_size,
             @as(u32, 256), // max 256KB at 1KB blocks = one big DMA op
         );
 
         var run: u32 = 1;
         while (run < max_run_blocks) : (run += 1) {
-            const next_ptr = self.getBlockPtrCached(&inode, block_index + run, indirect_cache) catch break;
-            if (next_ptr == 0 or next_ptr != first_ptr + run) break; // gap or sparse
+            const next_index = std.math.add(u32, block_index, run) catch break;
+            const next_ptr = self.getBlockPtrCached(&inode, next_index, indirect_cache) catch break;
+            const expected_ptr = std.math.add(u32, first_ptr, run) catch break;
+            if (next_ptr == 0 or next_ptr != expected_ptr) break; // gap or sparse
         }
 
         // read the whole run in ONE disk call
@@ -849,7 +862,6 @@ fn vfsReadFile(fs: *FS.AnyFs, handle: *FS.Handle, buf: []u8) !usize {
         done += run_bytes;
     }
 
-    handle.pos += done;
     return done;
 }
 

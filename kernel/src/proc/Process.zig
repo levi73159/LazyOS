@@ -21,10 +21,12 @@ pub const USER_SPACE_END: u64 = 0x0000_8000_0000_0000;
 
 const Self = @This();
 
-pub const AnonymousPage = struct {
+pub const OwnedPage = struct {
     virt: usize,
-    phys: ?u64, // null for a PROT_NONE reservation
+    phys: ?u64, // null for a PROT_NONE reservation or a whole page beyond file EOF
     kind: enum { mmap, brk },
+    file_eof: bool = false,
+    permissions: VirtualSpace.PageFlags = .{},
 };
 
 pub const MemoryRegion = struct {
@@ -228,7 +230,7 @@ tcb_base: usize,
 mmap_current: u64 = USER_MEM_MAP_BASE,
 
 regions: std.ArrayList(MemoryRegion),
-anonymous_pages: std.ArrayList(AnonymousPage) = .empty,
+owned_pages: std.ArrayList(OwnedPage) = .empty,
 
 signal_actions: [64]signals.SignalAction = @splat(.{}),
 
@@ -653,15 +655,25 @@ pub fn queueSignal(self: *Self, signal: u8) bool {
     return true;
 }
 
-pub fn anonymousPageIndex(self: *const Self, virt: usize) ?usize {
-    for (self.anonymous_pages.items, 0..) |page, i| {
+pub fn ownedPageIndex(self: *const Self, virt: usize) ?usize {
+    for (self.owned_pages.items, 0..) |page, i| {
         if (page.virt == virt) return i;
     }
     return null;
 }
 
+/// EOF faults are SIGBUS only when the mapping permits the attempted access.
+pub fn isFileEofFault(self: *const Self, addr: usize, write: bool, execute: bool) bool {
+    const page_addr = std.mem.alignBackward(usize, addr, root.PAGE_SIZE);
+    const index = self.ownedPageIndex(page_addr) orelse return false;
+    const page = self.owned_pages.items[index];
+    return page.file_eof and page.permissions.present and
+        (!write or page.permissions.writeable) and
+        (!execute or !page.permissions.execute_disable);
+}
+
 pub fn freeAnonymousPage(self: *Self, index: usize) void {
-    const page = self.anonymous_pages.swapRemove(index);
+    const page = self.owned_pages.swapRemove(index);
     if (page.phys) |phys| {
         self.vmem.unmapPage(page.virt);
         pmem.user().freePage(phys);
@@ -677,10 +689,10 @@ pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
 
     // Anonymous frames use the same allocator but have separate ownership
     // records so munmap/brk can release them independently of loader regions.
-    for (self.anonymous_pages.items) |page| {
+    for (self.owned_pages.items) |page| {
         if (page.phys) |phys| pmem.user().freePage(phys);
     }
-    self.anonymous_pages.deinit(allocator);
+    self.owned_pages.deinit(allocator);
 
     self.vmem.safeDeinit();
 

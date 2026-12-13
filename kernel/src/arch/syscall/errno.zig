@@ -13,6 +13,7 @@ pub fn convertErrorToErrno(err: anyerror) i64 {
         error.Overflow => EOVERFLOW,
         error.Interrupted => EINTR,
         error.Closed => EBADF,
+        error.Unseekable => ESPIPE,
         error.WouldBlock => EAGAIN,
         error.BrokenPipe => EPIPE,
         else => EIO,

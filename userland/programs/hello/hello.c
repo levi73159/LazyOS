@@ -3,6 +3,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+int add(int a, int b);
+int mul(int a, int b);
+
 int main() {
     char buf[256];
     printf("Enter your name: ");
@@ -30,5 +33,13 @@ int main() {
     } else {
         printf("GO FUCKING KILL YOURSELF\n");
     }
+
+    printf("Lets do some math, give me two numbers\n");
+    int a, b;
+
+    scanf("%d %d", &a, &b);
+    printf("The sum of %d and %d is %d\n", a, b, add(a, b));
+    printf("The product of %d and %d is %d\n", a, b, mul(a, b));
+
     return 0;
 }

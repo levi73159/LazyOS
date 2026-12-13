@@ -2,18 +2,20 @@
 
 OUT     ?= hello.bin
 OBJ_DIR ?= .
+LIB_DIR ?= ../../../zig-out/lib
 
-CC      = zig cc -target x86_64-linux-musl
+CC      = musl-gcc
 
-CFLAGS  = -static -O3 -fno-pie -no-pie
-LDFLAGS = -Wl,--no-as-needed
+CFLAGS  = -O3 -fno-pie
+LDFLAGS = -no-pie -Wl,--no-as-needed
 
 all: $(OUT)
 
-$(OUT): $(OBJ_DIR)/hello.o
-	$(CC) $(CFLAGS) $(LDFLAGS) -g -o $@ $(OBJ_DIR)/hello.o
+$(OUT): $(OBJ_DIR)/hello.o $(LIB_DIR)/libtest.so Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -g -o $@ $(OBJ_DIR)/hello.o -L"$(LIB_DIR)" -ltest
 
-$(OBJ_DIR)/hello.o: hello.c
+$(OBJ_DIR)/hello.o: hello.c Makefile
+	mkdir -p "$(OBJ_DIR)"
 	$(CC) $(CFLAGS) -g -c -o $@ $<
 
 clean:

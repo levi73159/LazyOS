@@ -405,19 +405,26 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     var child_vmm = try process.vmem.copy();
     errdefer child_vmm.deinit();
 
-    var child_anonymous_pages = std.ArrayList(Process.AnonymousPage).empty;
+    var child_anonymous_pages = std.ArrayList(Process.OwnedPage).empty;
     errdefer child_anonymous_pages.deinit(allocator);
 
     var child_regions = std.ArrayList(Process.MemoryRegion).empty;
     errdefer child_regions.deinit(allocator);
-    for (process.anonymous_pages.items) |page| {
-        const AnonymousPage = Process.AnonymousPage;
-
-        const child_page = AnonymousPage{
-            .virt = page.virt,
-            .kind = page.kind,
-            .phys = if (page.phys) |_| child_vmm.getPhys(page.virt, true).? else null,
-        };
+    for (process.owned_pages.items) |page| {
+        var child_page = page; // Preserve EOF markers and requested permissions.
+        child_page.phys = if (page.phys) |source_phys| blk: {
+            if (child_vmm.getPhys(page.virt, true)) |phys| break :blk phys;
+            // PROT_NONE file mappings still own data, although the page-table
+            // copier skips their non-present leaf entries.
+            try child_vmm.copied_frames.ensureUnusedCapacity(allocator, 1);
+            const phys = try root.pmem.user().allocPage();
+            child_vmm.copied_frames.appendAssumeCapacity(phys);
+            const from: [*]const u8 = @ptrFromInt(arch.bootinfo.toVirtualHHDM(source_phys));
+            const to: [*]u8 = @ptrFromInt(arch.bootinfo.toVirtualHHDM(phys));
+            @memcpy(to[0..root.PAGE_SIZE], from[0..root.PAGE_SIZE]);
+            child_vmm.mapPage(page.virt, phys, page.permissions);
+            break :blk phys;
+        } else null;
 
         try child_anonymous_pages.append(allocator, child_page);
     }
@@ -462,7 +469,7 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
         .stack_top = process.stack_top,
         .cwd = child_cwd,
         .vmem = child_vmm,
-        .anonymous_pages = child_anonymous_pages,
+        .owned_pages = child_anonymous_pages,
         .regions = child_regions,
         .tcb_base = process.tcb_base,
         .fd_table = process.fd_table.copy(),

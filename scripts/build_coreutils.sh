@@ -52,7 +52,7 @@ if [[ ! -f Makefile || ! -f "$CONFIG_STAMP" || configure -nt "$CONFIG_STAMP" ]];
         CC=musl-gcc \
         CPPFLAGS="-I$HEADER_DIR" \
         CFLAGS="-O2 -fno-pie" \
-        LDFLAGS="-static -no-pie"
+        LDFLAGS="-no-pie"
     touch "$CONFIG_STAMP"
 fi
 
@@ -84,10 +84,6 @@ make -j"$JOBS" "${TARGETS[@]}"
 
 # Verify every binary before copying anything into the output directory.
 for target in "${TARGETS[@]}"; do
-    if readelf -lW "$target" | grep ' INTERP ' >/dev/null; then
-        echo "Unexpected dynamic executable: $target" >&2
-        exit 1
-    fi
     if ! readelf -h "$target" | grep -E 'Type: *EXEC ' >/dev/null; then
         echo "Expected a non-PIE executable: $target" >&2
         exit 1

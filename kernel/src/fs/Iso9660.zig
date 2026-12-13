@@ -533,30 +533,40 @@ fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) anyerror
 }
 
 fn vfsReadFile(fs: *FS.AnyFs, handle: *FS.Handle, buf: []u8) anyerror!usize {
+    // Sequential reads still advance the handle; positional reads never do.
+    const available = std.math.maxInt(u32) - handle.pos;
+    if (buf.len != 0 and available == 0 and handle.pos < handle.size)
+        return error.InvalidSeek;
+    const n = try vfsReadFileAt(fs, handle, buf[0..@min(buf.len, available)], handle.pos);
+    handle.pos += @intCast(n);
+    return n;
+}
+
+fn vfsReadFileAt(fs: *FS.AnyFs, handle: *const FS.Handle, buf: []u8, offset: u64) anyerror!usize {
     const self: *const Self = @ptrCast(&fs.state);
 
-    if (handle.pos >= handle.size) return 0; // EOF
+    if (buf.len == 0 or offset >= handle.size) return 0; // EOF
 
     const lba: u32 = @truncate(handle.ctx);
-    const remaining = handle.size - handle.pos;
+    const remaining = handle.size - offset;
     const to_read = @min(remaining, buf.len);
 
     var secotr_buf: [2048]u8 = undefined;
-    var done: u32 = 0;
+    var done: usize = 0;
 
     while (done < to_read) {
-        const abs_pos = handle.pos + done;
-        const sector_off = abs_pos / 2048;
+        const abs_pos = offset + done;
+        const sector_off = std.math.cast(u32, abs_pos / 2048) orelse return error.InvalidSeek;
         const byte_off = abs_pos % 2048;
 
-        try self.readSector(lba + sector_off, &secotr_buf);
+        const sector = std.math.add(u32, lba, sector_off) catch return error.InvalidSeek;
+        try self.readSector(sector, &secotr_buf);
 
         const chunk = @min(2048 - byte_off, to_read - done);
         @memcpy(buf[done..][0..chunk], secotr_buf[byte_off..][0..chunk]);
         done += chunk;
     }
 
-    handle.pos += done;
     return done;
 }
 
@@ -756,6 +766,7 @@ pub fn mount(disk: *Disk) !FS.AnyFs {
     var iso9660 = try init(disk);
     var anyfs = FS.AnyFs{ .vtable = .{
         .read_file = &vfsReadFile,
+        .read_file_at = &vfsReadFileAt,
         .open_file = &vfsOpenFile,
         .stat = &vfsStat,
         .stat_file = &vfsStatFile,

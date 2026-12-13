@@ -18,6 +18,7 @@ pub fn make(b: *std.Build, kernel: *std.Build.Step.Compile, programs: Programs, 
     _ = files.addCopyDirectory(b.path(img_root), "", .{});
     _ = files.addCopyDirectory(b.path("zig-out/ui"), "ui", .{}); // TGAs go in /ui
     _ = files.addCopyDirectory(programs.dir, "bin", .{});
+    _ = files.addCopyDirectory(programs.libs_dir, "lib", .{});
 
     // make a bootable fat image
     const make_boot = b.addSystemCommand(&.{"scripts/make_boot.sh"});

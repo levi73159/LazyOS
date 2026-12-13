@@ -149,6 +149,7 @@ pub const Handle = struct {
 pub const FileSysetmType = enum { iso9660, ext2 };
 pub const FsVtable = struct {
     read_file: *const fn (fs: *AnyFs, handle: *Handle, buf: []u8) anyerror!usize,
+    read_file_at: ?*const fn (fs: *AnyFs, handle: *const Handle, buf: []u8, offset: u64) anyerror!usize = null,
     open_file: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8) anyerror!Handle,
     close_file: ?*const fn (fs: *AnyFs, handle: *const Handle) void = null,
     stat: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8) anyerror!Metadata,
@@ -213,6 +214,7 @@ pub const Error = error{
     BadFileHandle,
     Unexpected,
     InvalidSeek,
+    Unseekable,
     NotImplemented,
     Interrupted,
     RestartableInterrupted,
@@ -280,6 +282,7 @@ pub fn openFrom(self: *Self, dir: *const Handle, path: []const u8) Error!File {
 const file_ops = File.FileOps{
     .it = fileIterator,
     .read = read,
+    .readAt = readAt,
     .write = write,
     .close = close,
     .seek = seek,
@@ -296,6 +299,12 @@ pub fn read(self: *File, buf: []u8) Error!usize {
     const any_fs: *AnyFs = @ptrCast(@alignCast(self.private));
 
     return any_fs.vtable.read_file(@ptrCast(@alignCast(self.private)), h, buf) catch |err| return convertToError(err);
+}
+
+pub fn readAt(self: *File, buf: []u8, offset: u64) Error!usize {
+    const fs: *AnyFs = @ptrCast(@alignCast(self.private));
+    const func = fs.vtable.read_file_at orelse return error.Unseekable;
+    return func(fs, &self.handle, buf, offset) catch |err| return convertToError(err);
 }
 
 pub fn write(_: *File, _: []const u8) Error!usize {

@@ -14,6 +14,7 @@ pub const IoctlInfo = struct {
 
 pub const FileOps = struct {
     read: *const fn (f: *File, buf: []u8) Error!usize,
+    readAt: ?*const fn (f: *File, buf: []u8, offset: u64) Error!usize = null,
     write: *const fn (f: *File, buf: []const u8) Error!usize,
     readv: ?*const fn (f: *File, iovecs: []const iovec) Error!usize = null,
     writev: ?*const fn (f: *File, iovecs: []const iovec) Error!usize = null,
@@ -46,6 +47,28 @@ pub fn close(self: *Self) void {
 pub fn read(self: *Self, buf: []u8) Error!usize {
     if (!self.handle.flags.readable) return error.PermissionDenied;
     return self.f_ops.read(self, buf);
+}
+
+/// Reads at an explicit file offset without changing the shared file position.
+/// Returns a short count at EOF; does not zero the unused part of buf.
+pub fn readAt(self: *Self, buf: []u8, offset: u64) Error!usize {
+    if (!self.handle.opened) return error.BadFileHandle;
+    if (!self.handle.flags.readable) return error.PermissionDenied;
+    if (self.handle.metadata.kind == .directory) return error.IsADirectory;
+    const func = self.f_ops.readAt orelse return error.Unseekable;
+    return func(self, buf, offset);
+}
+
+/// Repeats positional reads until buf is full or EOF is reached.
+pub fn readAllAt(self: *Self, buf: []u8, offset: u64) Error![]u8 {
+    var total: usize = 0;
+    while (total < buf.len) {
+        const position = std.math.add(u64, offset, total) catch return error.InvalidSeek;
+        const n = try self.readAt(buf[total..], position);
+        if (n == 0) break;
+        total += n;
+    }
+    return buf[0..total];
 }
 
 pub fn ioctl(self: *Self, req: u32, arg: usize) Error!i64 {
