@@ -24,6 +24,9 @@ computer architecture, kernels, memory management, and low-level programming.
 - Multitasking support
 - Custom kernel panic system
 - Zig-based kernel development
+- Shared library support for userland programs
+- Filesystem support (ext2, ISO9660)
+- Userland shell with basic gnu utilities
 
 ## Screenshots
 
@@ -46,7 +49,7 @@ Some areas being explored:
 
 ## Requirements
 
-- Zig 0.16.0+
+- Zig 0.17.1+
 - QEMU
 - Limine
 
@@ -92,53 +95,11 @@ Environment: Virtual Machine (bare metal being tested)
 
 ## Current Progress
 
-Implemented:
-
-- Kernel booting
-- Memory management
-- Paging
-- Heap allocator
-- Interrupt handling
-- Basic scheduler
-
-Currently working on:
-
-- Hardware drivers
-- Running programs
-- System calls
-
-Planned:
-
-- Multi threading
-- Shared libary support
-- Networking
-- Userland shell
+See [ROADMAP.md](ROADMAP.md) for a detailed roadmap of the project.
 
 ## Techincal Details
 
-### Allocator Design
-
-The Kernel Allocator uses a `LinkedList` based kernel heap allocator.
-Physical memory is mapped using a `BitmapAllocator` and allocated pages
-are mapped into the Higher Half Direct Map (HHDM)
-
-The current allocator is simpler then the slab allocator but not as fast.
-In the future I will upgrade it to the much faster slab allocator.
-
-### Scheduling Design
-
-The scheduler works by using a linked list and keeping track of the current, and the start task.
-A task is a structure that has saved registers, allocated stack (unless it is the boot stack), a process attach for user land.
-A next task, a task id, fs_base, and state.
-The scheduler, if no task is ready to be run then the scheduler will fall back to an idle frame which will just sit and wait till and interrupt.
-
-*Task states include:*
-
-- ready (task is ready to run)
-- running (task is the currently running task)
-- dead (with exit code means the task is done running and needs to be clean up)
-- waiting (wait for specific task to wake or exit)\
-- wait_input (wait till the TTY input is ready for reading, usefull so we don't waste cpu time waiting for input)
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a detailed description of the kernel architecture and design decisions.
 
 ## License
 

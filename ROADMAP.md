@@ -65,6 +65,7 @@ normal reboot, and storage failures are handled without kernel panics.
 - Networking and sockets.
 - Userland services, device discovery, and richer terminal or graphical interfaces.
 - Add our own shared lib interperter.
+- Multi-threading support and more complete scheduling policies. (right now we only run one a single thread)
 
 Discuss larger changes before implementation. Prefer a small pull request with
 clear ownership rules and acceptance tests over combining several new subsystems
