@@ -418,11 +418,13 @@ fn _remap(ctx: *anyopaque, memory: []u8, alignment: mem.Alignment, new_size: usi
         return memory.ptr;
     }
 
-    self.free(memory.ptr);
+    // Keep the source alive while allocating and copying. On failure, the
+    // caller still owns the original allocation.
     const ptr = self.allocate(new_size, alignment) catch return null;
 
     const copy_size = @min(memory.len, new_size);
     std.mem.copyForwards(u8, ptr[0..copy_size], memory[0..copy_size]);
+    self.free(memory.ptr);
     return ptr;
 }
 
