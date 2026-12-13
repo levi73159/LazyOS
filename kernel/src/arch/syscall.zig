@@ -54,8 +54,10 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         14 => syssig.rt_sigprocmask(frame),
 
         9 => sysmem.mmap(frame),
+        10 => sysmem.mprotect(frame),
         11 => sysmem.munmap(frame),
         12 => sysmem.brk(frame),
+
         231 => sys_exit_group(frame),
         60 => sys_exit(frame),
         158 => sys_arch_prctl(frame),

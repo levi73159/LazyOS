@@ -166,7 +166,7 @@ pub const CopyError = std.mem.Allocator.Error || error{
 fn copyPageTable(self: *Self, dest: []PageEntry, source: []const PageEntry, level: u8, user: bool) CopyError!void {
     const allocator = @import("../memory/heap.zig").allocator();
     for (source, dest) |entry, *out| {
-        if (!entry.present) {
+        if (!entry.present and !(level == 1 and entry.user and !entry.guard and entry.address != 0)) {
             out.* = entry; // Preserve guards and other non-present entries.
             continue;
         }
@@ -425,16 +425,16 @@ pub fn mapGuard(self: *const Self, virt: u64) void {
     const pd_table = getOrCreatePageTable(pdpt_table, va.pdpt_index, false);
     if (pd_table[va.pd_index].page_size) {
         log.info("Spliting huge page", .{});
-        splitHugePage(pd_table, va.pd_index, virt);
+        splitHugePage_internal(pd_table, va.pd_index, std.mem.alignBackward(u64, virt, HUGE_PAGE_SIZE)) catch @panic("Out of memory splitting huge page");
     }
     const pt_table = getOrCreatePageTable(pd_table, va.pd_index, false);
     pt_table[va.pt_index] = PageEntry.init(0, .{ .guard = true }); // a null entry
 }
 
-fn splitHugePage(pd_table: *PageTable, index: u9, va: usize) void {
+fn splitHugePage_internal(pd_table: *PageTable, index: u9, va: usize) !void {
     const entry = &pd_table[index];
 
-    const huge_phys = entry.getAddress();
+    const huge_phys = entry.getAddress() & ~@as(u64, HUGE_PAGE_SIZE - 1);
 
     const flags = PageFlags{
         .present = entry.present,
@@ -443,13 +443,18 @@ fn splitHugePage(pd_table: *PageTable, index: u9, va: usize) void {
         .write_through = entry.write_through,
         .cache_disabled = entry.cache_disabled,
         .execute_disable = entry.execute_disable,
-        .pat = entry.pat,
+        .pat = entry.address & 1 != 0, // Huge-page PAT is bit 12, not part of its base address.
         .global = entry.global,
     };
 
-    const new_pt = createPageTable();
+    const new_pt = try allocatePageTable();
     for (0..512) |i| {
         new_pt[i] = PageEntry.init(huge_phys + @as(u64, i) * PAGE_SIZE, flags);
+        // PAT moves from bit 12 in the huge entry to bit 7 in 4 KiB entries.
+        new_pt[i].pat = false;
+        new_pt[i].page_size = flags.pat;
+        new_pt[i].accessed = entry.accessed;
+        new_pt[i].dirty = entry.dirty;
     }
 
     entry.* = PageEntry.init(bootinfo.toPhysicalHHDM(@intFromPtr(new_pt)), if (entry.user) .user_rw else .rw);
@@ -462,6 +467,18 @@ fn splitHugePage(pd_table: *PageTable, index: u9, va: usize) void {
             : [v] "r" (va + flush_offset),
             : .{ .memory = true });
     }
+}
+
+pub fn splitHugePage(self: *const Self, virt: u64) void {
+    const va = VirtualAddress.from(virt);
+
+    const pdpt_table = getPageTable(self.pml4, va.pml4_index, false) orelse return;
+    const pd_table = getPageTable(pdpt_table, va.pdpt_index, false) orelse return;
+    if (!pd_table[va.pd_index].page_size) {
+        log.warn("Not a huge page at {x}", .{virt});
+        return;
+    }
+    splitHugePage_internal(pd_table, va.pd_index, std.mem.alignBackward(u64, virt, HUGE_PAGE_SIZE)) catch @panic("Out of memory splitting huge page");
 }
 
 pub fn mapHugePage(self: *const Self, virt: u64, phys: u64, flags: PageFlags) void {
@@ -599,6 +616,93 @@ fn lookup(self: *const Self, vaddr: usize, user: bool, writeable: bool) ?Mapping
 pub fn get(self: *const Self, vaddr: usize, user: bool, writeable: bool) ?PageEntry {
     const mapping = self.lookup(vaddr, user, writeable) orelse return null;
     return mapping.entry;
+}
+
+pub const ProtectionError = error{ Alignment, NotMapped, PermissionDenied, UnsupportedHugePage };
+
+const ProtectionLeaf = struct {
+    entry: *PageEntry,
+    size: usize,
+};
+
+// Unlike get(), retain non-present leaf entries that still own a physical frame.
+fn protectionLeaf(self: *const Self, vaddr: usize) ProtectionError!ProtectionLeaf {
+    if (vaddr % PAGE_SIZE != 0) return error.Alignment;
+    if (vaddr >= 0x0000_8000_0000_0000) return error.PermissionDenied;
+    const va = VirtualAddress.from(vaddr);
+    const pml4_entry = self.pml4[va.pml4_index];
+    if (!pml4_entry.present) return error.NotMapped;
+    if (!pml4_entry.user) return error.PermissionDenied;
+    const pdpt: *PageTable = @ptrFromInt(bootinfo.toVirtualHHDM(pml4_entry.getAddress()));
+    const pdpt_entry = &pdpt[va.pdpt_index];
+    if (!pdpt_entry.present) return error.NotMapped;
+    if (!pdpt_entry.user) return error.PermissionDenied;
+    if (pdpt_entry.page_size) return error.UnsupportedHugePage; // 1 GiB leaves.
+    const pd: *PageTable = @ptrFromInt(bootinfo.toVirtualHHDM(pdpt_entry.getAddress()));
+    const pd_entry = &pd[va.pd_index];
+    if (!pd_entry.present) return error.NotMapped;
+    if (!pd_entry.user) return error.PermissionDenied;
+    if (pd_entry.page_size) return .{ .entry = pd_entry, .size = HUGE_PAGE_SIZE };
+    const pt: *PageTable = @ptrFromInt(bootinfo.toVirtualHHDM(pd_entry.getAddress()));
+    const entry = &pt[va.pt_index];
+    if (entry.guard or (!entry.present and entry.address == 0)) return error.NotMapped;
+    if (!entry.user) return error.PermissionDenied;
+    return .{ .entry = entry, .size = PAGE_SIZE };
+}
+
+pub const ProtectionMapping = struct { entry: PageEntry, size: usize };
+
+pub fn getProtectionMapping(self: *const Self, vaddr: usize) ProtectionError!ProtectionMapping {
+    const leaf = try self.protectionLeaf(vaddr);
+    return .{ .entry = leaf.entry.*, .size = leaf.size };
+}
+
+/// Prepare an existing mapping for a 4 KiB permission change.
+/// Splitting changes table structure only, preserving all leaf permissions/data.
+pub fn prepareProtection(self: *const Self, vaddr: usize) !void {
+    const leaf = try self.protectionLeaf(vaddr);
+    if (leaf.size == PAGE_SIZE) return;
+    const va = VirtualAddress.from(vaddr);
+    const pdpt = getPageTable(self.pml4, va.pml4_index, false).?;
+    const pd = getPageTable(pdpt, va.pdpt_index, false).?;
+    try splitHugePage_internal(pd, va.pd_index, std.mem.alignBackward(usize, vaddr, HUGE_PAGE_SIZE));
+}
+
+/// Preallocate tables for a known owned reservation, without mapping a data frame.
+pub fn prepareUserPage(self: *const Self, vaddr: usize) !void {
+    if (vaddr % PAGE_SIZE != 0) return error.Alignment;
+    if (vaddr == 0 or vaddr >= 0x0000_8000_0000_0000) return error.PermissionDenied;
+    const va = VirtualAddress.from(vaddr);
+    var table = self.pml4;
+    for ([_]u9{ va.pml4_index, va.pdpt_index, va.pd_index }) |index| {
+        const entry = &table[index];
+        if (entry.guard) return error.NotMapped;
+        if (entry.present) {
+            if (!entry.user) return error.PermissionDenied;
+            if (entry.page_size) return error.UnsupportedHugePage;
+            table = @ptrFromInt(bootinfo.toVirtualHHDM(entry.getAddress()));
+        } else {
+            const next = try allocatePageTable();
+            entry.* = PageEntry.init(bootinfo.toPhysicalHHDM(@intFromPtr(next)), .user_rw);
+            table = next;
+        }
+    }
+}
+
+/// Change only permissions of an existing 4 KiB user mapping.
+/// Call prepareProtection first if it belongs to a 2 MiB huge mapping.
+pub fn protectPage(self: *const Self, vaddr: usize, flags: PageFlags) ProtectionError!void {
+    const leaf = try self.protectionLeaf(vaddr);
+    if (leaf.size != PAGE_SIZE) return error.UnsupportedHugePage;
+    const entry = leaf.entry;
+    entry.present = flags.present;
+    entry.writeable = flags.writeable;
+    entry.execute_disable = flags.execute_disable;
+    // User access, physical address, cache attributes, and accessed/dirty bits stay intact.
+    asm volatile ("invlpg (%[v])"
+        :
+        : [v] "r" (vaddr),
+        : .{ .memory = true });
 }
 
 pub fn findRegion(self: *const Self, addr: u64) ?Region {

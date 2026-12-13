@@ -412,19 +412,10 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     errdefer child_regions.deinit(allocator);
     for (process.owned_pages.items) |page| {
         var child_page = page; // Preserve EOF markers and requested permissions.
-        child_page.phys = if (page.phys) |source_phys| blk: {
-            if (child_vmm.getPhys(page.virt, true)) |phys| break :blk phys;
-            // PROT_NONE file mappings still own data, although the page-table
-            // copier skips their non-present leaf entries.
-            try child_vmm.copied_frames.ensureUnusedCapacity(allocator, 1);
-            const phys = try root.pmem.user().allocPage();
-            child_vmm.copied_frames.appendAssumeCapacity(phys);
-            const from: [*]const u8 = @ptrFromInt(arch.bootinfo.toVirtualHHDM(source_phys));
-            const to: [*]u8 = @ptrFromInt(arch.bootinfo.toVirtualHHDM(phys));
-            @memcpy(to[0..root.PAGE_SIZE], from[0..root.PAGE_SIZE]);
-            child_vmm.mapPage(page.virt, phys, page.permissions);
-            break :blk phys;
-        } else null;
+        child_page.phys = if (page.phys != null)
+            (try child_vmm.getProtectionMapping(page.virt)).entry.getAddress()
+        else
+            null;
 
         try child_anonymous_pages.append(allocator, child_page);
     }

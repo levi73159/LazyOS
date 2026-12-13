@@ -167,6 +167,10 @@ pub fn brk(frame: *SyscallFrame) i64 {
     return @intCast(addr);
 }
 
+const PROT_READ = 0x1;
+const PROT_WRITE = 0x2;
+const PROT_EXEC = 0x4;
+
 pub fn mmap(frame: *SyscallFrame) i64 {
     const addr = frame.rdi;
     const len = frame.rsi;
@@ -179,11 +183,6 @@ pub fn mmap(frame: *SyscallFrame) i64 {
     const MAP_SHARED = 0x01;
     const MAP_PRIVATE = 0x02;
     const MAP_FIXED = 0x10;
-
-    const PROT_READ = 0x1; // — readable
-    _ = PROT_READ; // autofix
-    const PROT_WRITE = 0x2; // — writable
-    const PROT_EXEC = 0x4; // — executable
 
     log.debug("Calling mmap with addr, len, prot, flags, fd, offset: {}, {}, {}, {}, {}, {}", .{ addr, len, prot, flags, fd, offset });
 
@@ -321,5 +320,118 @@ pub fn munmap(frame: *SyscallFrame) i64 {
             process.freeAnonymousPage(i);
         } else i += 1;
     }
+    return 0;
+}
+
+fn protectionErrno(err: anyerror) i64 {
+    return switch (err) {
+        error.PermissionDenied => errno.EACCES,
+        error.Alignment => errno.EINVAL,
+        error.UnsupportedHugePage => errno.EOPNOTSUPP,
+        else => errno.ENOMEM,
+    };
+}
+
+pub fn mprotect(frame: *SyscallFrame) i64 {
+    const addr = frame.rdi;
+    const len = frame.rsi;
+    const prot = frame.rdx;
+
+    const process = proc.scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+    const PAGE_SIZE = root.PAGE_SIZE;
+    const USER_SPACE_END = proc.Process.USER_SPACE_END;
+
+    if (prot & ~@as(u64, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return errno.EINVAL;
+
+    if (addr % PAGE_SIZE != 0 or addr >= USER_SPACE_END) return errno.EINVAL;
+    if (len == 0) return 0;
+    if (len > std.math.maxInt(usize) - (PAGE_SIZE - 1)) return errno.ENOMEM;
+
+    const size = mem.alignForward(usize, len, PAGE_SIZE);
+    if (size > USER_SPACE_END - addr) return errno.ENOMEM;
+
+    const Plan = struct {
+        virt: usize,
+        owned_index: ?usize,
+        allocated: ?u64 = null,
+    };
+    const allocator = root.heap.allocator();
+    const plan = allocator.alloc(Plan, size / PAGE_SIZE) catch return errno.ENOMEM;
+    defer allocator.free(plan);
+    for (plan, 0..) |*page, i| page.* = .{
+        .virt = addr + i * PAGE_SIZE,
+        .owned_index = process.ownedPageIndex(addr + i * PAGE_SIZE),
+    };
+    var committed = false;
+    defer if (!committed) {
+        for (plan) |page| if (page.allocated) |phys| pmem.user().freePage(phys);
+    };
+
+    // Validate every page before changing permissions or allocating data frames.
+    for (plan) |page| {
+        if (page.owned_index) |index| {
+            const owned = process.owned_pages.items[index];
+            if (owned.phys == null) continue; // Anonymous reservation or an EOF marker.
+            const mapping = process.vmem.getProtectionMapping(page.virt) catch |err| return protectionErrno(err);
+            if (mapping.entry.getAddress() != owned.phys.?) return errno.EACCES;
+        } else {
+            // ELF, stack, and static TLS frames are owned by process.regions.
+            const mapping = process.vmem.getProtectionMapping(page.virt) catch |err| return protectionErrno(err);
+            const phys = (mapping.entry.getAddress() & ~@as(u64, mapping.size - 1)) + page.virt % mapping.size;
+            var owned = false;
+            for (process.regions.items) |region| {
+                if (phys >= region.phys and (phys - region.phys) / PAGE_SIZE < region.page_count) {
+                    owned = true;
+                    break;
+                }
+            }
+            if (!owned) return errno.EACCES;
+        }
+    }
+
+    // Prepare zeroed backing for anonymous PROT_NONE reservations, retaining
+    // existing data for file-backed and previously accessible mappings.
+    for (plan) |*page| {
+        if (page.owned_index) |index| {
+            const owned = process.owned_pages.items[index];
+            if (owned.phys == null and !owned.file_eof and prot != 0) {
+                const phys = pmem.user().allocPage() catch return errno.ENOMEM;
+                page.allocated = phys;
+                const ptr: [*]u8 = @ptrFromInt(root.arch.bootinfo.toVirtualHHDM(phys));
+                @memset(ptr[0..PAGE_SIZE], 0);
+                process.vmem.prepareUserPage(page.virt) catch |err| return protectionErrno(err);
+            } else if (owned.phys != null) {
+                process.vmem.prepareProtection(page.virt) catch |err| return protectionErrno(err);
+            }
+        } else {
+            process.vmem.prepareProtection(page.virt) catch |err| return protectionErrno(err);
+        }
+    }
+
+    const flags = VirtualSpace.PageFlags{
+        .present = prot != 0,
+        .user = true,
+        .writeable = prot & PROT_WRITE != 0,
+        .execute_disable = prot & PROT_EXEC == 0,
+    };
+    // All fallible work is complete. Commit each 4 KiB page independently,
+    // including pages that originally shared a 2 MiB huge mapping.
+    for (plan) |page| {
+        if (page.owned_index) |index| {
+            const owned = &process.owned_pages.items[index];
+            owned.permissions.present = flags.present;
+            owned.permissions.user = true;
+            owned.permissions.writeable = flags.writeable;
+            owned.permissions.execute_disable = flags.execute_disable;
+            if (owned.file_eof) continue; // Keep unmapped; page faults remain SIGBUS.
+            if (page.allocated) |phys| {
+                owned.phys = phys;
+                process.vmem.mapPage(page.virt, phys, owned.permissions);
+            }
+            if (owned.phys == null) continue; // Still an inaccessible reservation.
+        }
+        process.vmem.protectPage(page.virt, flags) catch unreachable; // Preflight/preparation established the leaf.
+    }
+    committed = true;
     return 0;
 }
