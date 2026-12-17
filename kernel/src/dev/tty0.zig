@@ -61,7 +61,7 @@ pub const stderr: File = .{
     .f_ops = &TTY.vtable,
 };
 
-pub fn fdInit(fdTable: *Process.FdTable) void {
+pub fn fdInit(fdTable: *root.proc.FdTable) void {
     _ = fdTable.allocAndSet(stdin);
     _ = fdTable.allocAndSet(stdout);
     _ = fdTable.allocAndSet(stderr);

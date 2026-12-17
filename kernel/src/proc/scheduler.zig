@@ -473,6 +473,7 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
         .tls_base = process.tls_base,
         .brk_current = process.brk_current,
         .brk_base = process.brk_base,
+        .creds = process.creds,
     };
 
     child_task.* = .{
@@ -536,6 +537,7 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
         }
     }
 
+    new_process.creds = process.creds;
     new_process.vmem.switchTo();
 
     task.fs_base = new_process.tcb_base;
@@ -569,6 +571,7 @@ pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
         log.err("Cannot exec {s}: no root filesystem is mounted", .{args[0]});
         return error.FileSystemUnavailable;
     }
+
     const task = getCurrentTask();
     if (task.process != null) {
         log.err("Kernel tasks only!", .{});
