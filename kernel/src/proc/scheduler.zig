@@ -563,7 +563,7 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
 }
 
 // replace current task with a new process
-pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
+pub fn exec(args: []const []const u8, envp: []const []const u8, creds: root.proc.Credentials) !noreturn {
     if (args.len == 0 or args[0].len == 0) {
         return error.InvalidArgument;
     }
@@ -608,6 +608,8 @@ pub fn exec(args: []const []const u8, envp: []const []const u8) !noreturn {
 
         process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = "/", .fs = &fs.inner }, .load_bias = 0 });
     }
+    process.creds = creds;
+
     errdefer process.deinit(allocator);
 
     // guard since we are now changing the task, changing task then switching to another task may cause a race condition where the task is changed but the process is not yet changed, and the new task may be scheduled before the process is changed, causing a unexpected outcome

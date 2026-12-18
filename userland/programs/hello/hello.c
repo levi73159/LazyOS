@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 int add(int a, int b);
 int mul(int a, int b);
@@ -12,6 +13,10 @@ int main() {
     fflush(stdout);
     fgets(buf, sizeof(buf), stdin);
     printf("Hello, %s", buf);
+
+    printf("uid=%u euid=%u gid=%u egid=%u\n",
+           (unsigned)getuid(), (unsigned)geteuid(),
+           (unsigned)getgid(), (unsigned)getegid());
 
     FILE *f = fopen("/boot/test/test.msg", "r");
     if (f) {
