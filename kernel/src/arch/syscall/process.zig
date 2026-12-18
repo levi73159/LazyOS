@@ -220,3 +220,49 @@ pub fn setgid(frame: *SyscallFrame) i64 {
 
     return 0;
 }
+
+pub fn getgroups(frame: *SyscallFrame) i64 {
+    const user_size: i32 = @bitCast(@as(u32, @truncate(frame.rdi)));
+    if (user_size < 0) return errno.EINVAL;
+    const groups_addr = frame.rsi;
+
+    const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+
+    if (user_size == 0)
+        return process.creds.sup_groups_count;
+
+    const count = process.creds.sup_groups_count;
+    if (user_size < count) return errno.EINVAL;
+    if (!safety.validateUserRange(groups_addr, count * @sizeOf(u32), .write)) return errno.EFAULT;
+
+    const groups_ptr: [*]align(1) u32 = @ptrFromInt(groups_addr);
+
+    @memcpy(groups_ptr[0..count], process.creds.getGroups());
+
+    return count;
+}
+
+pub fn setgroups(frame: *SyscallFrame) i64 {
+    const size = frame.rdi;
+    const groups_addr = frame.rsi;
+
+    const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+
+    if (size > proc.Credentials.MAX_GROUPS) return errno.EINVAL;
+    if (process.creds.euid != 0) return errno.EPERM;
+
+    if (size == 0) {
+        process.creds.sup_groups_count = 0;
+        return 0;
+    }
+
+    if (!safety.validateUserRange(groups_addr, size * @sizeOf(u32), .read)) return errno.EFAULT;
+
+    const groups_ptr: [*]align(1) u32 = @ptrFromInt(groups_addr);
+    const groups_slice = groups_ptr[0..size];
+
+    @memcpy(process.creds.sup_groups[0..size], groups_slice);
+    process.creds.sup_groups_count = @truncate(size);
+
+    return 0;
+}
