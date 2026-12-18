@@ -75,6 +75,8 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
 
         102 => scheduler.getCurrentProcess().?.creds.ruid,
         104 => scheduler.getCurrentProcess().?.creds.rgid,
+        105 => sysproc.setuid(frame),
+        106 => sysproc.setgid(frame),
         107 => scheduler.getCurrentProcess().?.creds.euid,
         108 => scheduler.getCurrentProcess().?.creds.egid,
     };
