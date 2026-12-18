@@ -56,12 +56,20 @@ Some areas being explored:
 **Note:** Additional dependencies may be required depending on your system.
 If you find missing requirements, please open an issue or pull request.
 
+## Setup
+
+The setup is quite straighfoward, just requires running and installing the correct tools and building.
+
+1. Clone the repoistory: `git clone https://github.com/levi73159/LazyOS.git`
+2. Init submodules: `git submodule update --init --recursive`
+3. Make sure you have zig 0.17.1 installed, I like to use zvm for installing zig and it's zls. with zvm it just `zvm i 0.17.1 --zls`
+4. Run `./scripts/install-deps.sh` to install required deps. Notice this does not install zig. (IF ANY DEPS ARE MISSING OPEN A ISSUE)
+5. Build the limine bootloader: `make -C limine`
+6. Then you will be able to build with `zig build` and run with `zig build run`
+
 ## Building
 
 ```bash
-git clone https://github.com/levi73159/LazyOS.git
-cd LazyOS
-
 zig build
 ```
 
