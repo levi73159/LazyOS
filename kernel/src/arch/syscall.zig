@@ -72,6 +72,13 @@ export fn syscallHandler(frame: *SyscallFrame, simd: root.arch.isr.SIMD_PTR) cal
         57 => sysproc.fork(frame, simd),
         61 => sysproc.wait4(frame),
         59 => sysproc.execve(frame, simd),
+
+        102 => scheduler.getCurrentProcess().?.creds.ruid,
+        104 => scheduler.getCurrentProcess().?.creds.rgid,
+        105 => sysproc.setuid(frame),
+        106 => sysproc.setgid(frame),
+        107 => scheduler.getCurrentProcess().?.creds.euid,
+        108 => scheduler.getCurrentProcess().?.creds.egid,
     };
     log.debug("syscall {d} -> {d}, user_rip={x}", .{ num, val, frame.user_rip });
     frame.rax = @bitCast(val);

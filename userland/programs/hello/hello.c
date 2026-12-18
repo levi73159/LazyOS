@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 int add(int a, int b);
 int mul(int a, int b);
@@ -12,6 +13,22 @@ int main() {
     fflush(stdout);
     fgets(buf, sizeof(buf), stdin);
     printf("Hello, %s", buf);
+
+    printf("uid=%u euid=%u gid=%u egid=%u\n",
+           (unsigned)getuid(), (unsigned)geteuid(),
+           (unsigned)getgid(), (unsigned)getegid());
+
+    if (getuid() == 0) {
+        printf("I am root!\n");
+        setgid(2000);
+        setuid(1000); // drop privileges to user with uid 1000
+        printf("uid=%u euid=%u gid=%u egid=%u\n",
+               (unsigned)getuid(), (unsigned)geteuid(),
+               (unsigned)getgid(), (unsigned)getegid());
+    } else {
+        printf("I am not root!\n");
+    }
+
 
     FILE *f = fopen("/boot/test/test.msg", "r");
     if (f) {

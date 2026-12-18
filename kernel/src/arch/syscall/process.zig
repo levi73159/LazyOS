@@ -177,3 +177,46 @@ pub fn execve(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
     simd.* = new_simd;
     return @bitCast(frame.rax);
 }
+
+pub fn setuid(frame: *SyscallFrame) i64 {
+    const uid: u32 = @truncate(frame.rdi);
+    if (uid == std.math.maxInt(u32)) return errno.EINVAL;
+
+    const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+
+    const creds = &process.creds;
+    if (creds.euid == 0) {
+        creds.euid = uid;
+        creds.ruid = uid;
+        creds.suid = uid;
+    } else if (uid == creds.ruid or uid == creds.suid) {
+        creds.euid = uid; // no disable interrupts since we only modify one field
+    } else {
+        return errno.EPERM;
+    }
+
+    return 0;
+}
+
+pub fn setgid(frame: *SyscallFrame) i64 {
+    const gid: u32 = @truncate(frame.rdi);
+    if (gid == std.math.maxInt(u32)) return errno.EINVAL;
+
+    const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
+
+    const creds = &process.creds;
+    if (creds.euid == 0) {
+        const flags = root.io.disableInterrupts();
+        defer root.io.restoreFlags(flags);
+
+        creds.egid = gid;
+        creds.rgid = gid;
+        creds.sgid = gid;
+    } else if (gid == creds.rgid or gid == creds.sgid) {
+        creds.egid = gid;
+    } else {
+        return errno.EPERM;
+    }
+
+    return 0;
+}
