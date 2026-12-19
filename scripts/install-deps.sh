@@ -9,11 +9,14 @@ set -euo pipefail
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; fi
 
+# ok so since i'm on mint, the equivalent package name for qemu-desktop is qemu-desktop-x86,
+# and instead of gptfdisk is gdisk (asked an LLM for an error while using install-deps.sh)
+
 install_apt() {
   echo ">> Installing packages with apt..."
   $SUDO apt-get update
   $SUDO apt-get install -y \
-    nasm musl-tools mtools dosfstools genext2fs xorriso imagemagick qemu-system-x86 qemu-desktop qemu-utils ovmf gptfdisk
+    nasm musl-tools mtools dosfstools genext2fs xorriso imagemagick qemu-system-x86 qemu-utils ovmf gdisk
   # ImageMagick 6 ships `convert` but the build scripts call `magick`.
   if ! command -v magick >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
     echo ">> Adding 'magick' shim -> convert"
