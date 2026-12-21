@@ -45,7 +45,13 @@ pub fn close(self: *Self) void {
 }
 
 pub fn read(self: *Self, buf: []u8) Error!usize {
-    if (!self.handle.flags.readable) return error.PermissionDenied;
+    if (!self.handle.flags.mode.readable) return error.PermissionDenied;
+    return self.f_ops.read(self, buf);
+}
+
+pub fn read2(self: *Self, buf: []u8, exec: bool) Error!usize {
+    if (exec and !self.handle.flags.mode.executable) return error.PermissionDenied; // if exec, must have exec perms
+    if (!exec and !self.handle.flags.mode.readable) return error.PermissionDenied; // if not exec, must have read perms
     return self.f_ops.read(self, buf);
 }
 
@@ -53,7 +59,7 @@ pub fn read(self: *Self, buf: []u8) Error!usize {
 /// Returns a short count at EOF; does not zero the unused part of buf.
 pub fn readAt(self: *Self, buf: []u8, offset: u64) Error!usize {
     if (!self.handle.opened) return error.BadFileHandle;
-    if (!self.handle.flags.readable) return error.PermissionDenied;
+    if (!self.handle.flags.mode.readable) return error.PermissionDenied;
     if (self.handle.metadata.kind == .directory) return error.IsADirectory;
     const func = self.f_ops.readAt orelse return error.Unseekable;
     return func(self, buf, offset);
@@ -83,6 +89,10 @@ pub fn ioctlInfo(self: *Self, req: u32) ?IoctlInfo {
 }
 
 pub fn readAlloc(self: *Self, allocator: std.mem.Allocator) AllocReadError![]u8 {
+    return self.readAlloc2(allocator, false);
+}
+
+pub fn readAlloc2(self: *Self, allocator: std.mem.Allocator, exec: bool) AllocReadError![]u8 {
     const handle = self.handle;
 
     // calculate how much is left to read, also adds a check for overflow
@@ -94,7 +104,7 @@ pub fn readAlloc(self: *Self, allocator: std.mem.Allocator) AllocReadError![]u8 
     const buf = try allocator.alloc(u8, left);
     errdefer allocator.free(buf);
 
-    const result = try self.readAll(buf);
+    const result = try self.readAll2(buf, exec);
     if (result.len != left) {
         @branchHint(.unlikely);
         std.log.err("Size mismatch: expected {d}, got {d}", .{
@@ -106,9 +116,13 @@ pub fn readAlloc(self: *Self, allocator: std.mem.Allocator) AllocReadError![]u8 
 }
 
 pub fn readAll(self: *Self, buf: []u8) Error![]u8 {
+    return self.readAll2(buf, false);
+}
+
+pub fn readAll2(self: *Self, buf: []u8, exec: bool) Error![]u8 {
     var total: usize = 0;
     while (total < buf.len) {
-        const n = try self.read(buf[total..]);
+        const n = try self.read2(buf[total..], exec);
         if (n == 0) break; // EOF
         total += n;
     }
@@ -116,7 +130,7 @@ pub fn readAll(self: *Self, buf: []u8) Error![]u8 {
 }
 
 pub fn write(self: *Self, buf: []const u8) Error!usize {
-    if (!self.handle.flags.writeable) return error.PermissionDenied;
+    if (!self.handle.flags.mode.writeable) return error.PermissionDenied;
     return self.f_ops.write(self, buf);
 }
 
@@ -130,7 +144,7 @@ pub const iovec = struct {
 };
 
 pub fn writev(self: *Self, iovecs: []const iovec) Error!usize {
-    if (!self.handle.flags.writeable) return error.PermissionDenied;
+    if (!self.handle.flags.mode.writeable) return error.PermissionDenied;
     if (self.f_ops.writev) |func| return func(self, iovecs);
     var written: u64 = 0;
     for (iovecs) |vec| {
@@ -150,7 +164,7 @@ pub fn writev(self: *Self, iovecs: []const iovec) Error!usize {
 }
 
 pub fn readv(self: *Self, iovecs: []const iovec) Error!usize {
-    if (!self.handle.flags.readable) return error.PermissionDenied;
+    if (!self.handle.flags.mode.readable) return error.PermissionDenied;
     if (self.f_ops.readv) |func| return func(self, iovecs);
     var total: u64 = 0;
     for (iovecs) |vec| {

@@ -503,7 +503,7 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const process = getCurrentProcess() orelse return error.ProcessNotFound;
 
-    const data = try file.readAlloc(allocator);
+    const data = try file.readAlloc2(allocator, true);
     defer allocator.free(data);
 
     const new_process = try allocator.create(Process);
@@ -589,22 +589,21 @@ pub fn exec(args: []const []const u8, envp: []const []const u8, creds: root.proc
     {
         const file_path = args[0];
         const fs = root.fs.FileSystem.getGlobal();
-        var file = fs.open(file_path) catch |err| {
+        var file = fs.open(file_path, .{ .executable = true }) catch |err| {
             log.err("Failed to open file: {s}", .{@errorName(err)});
             return error.FileNotFound;
         };
         defer file.close();
 
-        if (!file.handle.flags.executable) {
-            log.err("File is not executable: {s}", .{file_path});
-            return error.NotExecutable;
-        }
+        std.log.debug("File open, reading...", .{});
 
-        const data = file.readAlloc(allocator) catch |err| {
+        const data = file.readAlloc2(allocator, true) catch |err| {
             log.err("Failed to read file: {s}", .{@errorName(err)});
             return error.FileReadError;
         };
         defer allocator.free(data);
+
+        std.log.debug("File read, loading ELF...", .{});
 
         process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = "/", .fs = &fs.inner }, .load_bias = 0 });
     }

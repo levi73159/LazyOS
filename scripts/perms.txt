@@ -1,0 +1,8 @@
+# path                     type mode uid  gid  major minor start inc count
+/tests                      d    755  0    0    -     -     -     -   -
+/tests/owner.txt            f    600  1000 2000 -     -     -     -   -
+/tests/group.txt            f    640  1000 2000 -     -     -     -   -
+/tests/public.txt           f    644  1000 2000 -     -     -     -   -
+/tests/private              d    700  1000 2000 -     -     -     -   -
+/tests/private/inside.txt   f    644  1000 2000 -     -     -     -   -
+/bin/shell                  f    111  0    0    -     -     -     -   -

@@ -12,6 +12,9 @@ const Allocator = std.mem.Allocator;
 const FS = @import("FileSystem.zig");
 const root = @import("root");
 
+const Mode = FS.Mode;
+const Creds = FS.Creds;
+
 const Disk = root.dev.Disk;
 
 pub const VolumeDescriptorType = enum(u8) {
@@ -495,8 +498,11 @@ pub fn readFile(self: *const Self, entry: *const DirEntry, buf: []u8) ![]u8 {
 //     stat: *const fn (fs: *AnyFs, path: []const u8) anyerror!FileInfo,
 // };
 
-fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) anyerror!FS.Handle {
+// no need for creds since we don't have any permissions in iso9660, everything is read-only (and executable)
+fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8, mode: Mode, _: Creds) anyerror!FS.Handle {
     const self: *const Self = @ptrCast(&fs.state);
+
+    if (mode.writeable) return error.ReadOnlyFs;
 
     var base: ?FoundEntry = null;
     if (!std.fs.path.isAbsolutePosix(path)) {
@@ -523,9 +529,11 @@ fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) anyerror
         .ctx = @as(u64, found.entry.location_of_extent.value()) + found.entry.extended_attribute_length,
         .opened = true,
         .flags = .{
-            .readable = !found.entry.isDirectory(),
-            .executable = true,
-            .writeable = false,
+            .mode = .{
+                .readable = true,
+                .writeable = false,
+                .executable = true,
+            },
             .seekable = true,
         },
         .metadata = try self.extractMetadata(&found),
@@ -570,7 +578,7 @@ fn vfsReadFileAt(fs: *FS.AnyFs, handle: *const FS.Handle, buf: []u8, offset: u64
     return done;
 }
 
-fn vfsStat(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) anyerror!FS.Metadata {
+fn vfsStat(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8, _: Creds) anyerror!FS.Metadata {
     const self: *const Self = @ptrCast(&fs.state);
 
     var base: ?FoundEntry = null;
@@ -722,7 +730,7 @@ const vfs_dir_iter_vtable = FS.DirIterator.VTable{
     .deinit = VfsDirIterCtx.deinit,
 };
 
-fn vfsIterDir(fs: *FS.AnyFs, path: []const u8) anyerror!FS.DirIterator {
+fn vfsIterDir(fs: *FS.AnyFs, path: []const u8, _: Creds) anyerror!FS.DirIterator {
     const self: *const Self = @ptrCast(@alignCast(&fs.state));
 
     const entry = try self.find(path) orelse return error.FileNotFound;
