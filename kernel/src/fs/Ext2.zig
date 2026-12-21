@@ -635,8 +635,8 @@ fn findFrom(self: *Self, cwd: ?*const FileHandle, path: []const u8, mode: Mode, 
             return null;
         }
 
-        // check if dir is executable (searchable) before checking all permissions
-        if (!checkPerms(&current_inode, mode.alwaysX(), creds)) {
+        // Traversing a directory requires search access, independent of the final file's mode.
+        if (!checkPerms(&current_inode, .{ .executable = true }, creds)) {
             log.debug("Permission denied for '{s}'", .{component});
             return error.PermissionDenied;
         }

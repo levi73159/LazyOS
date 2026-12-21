@@ -27,17 +27,17 @@ pub const WorkingDirectory = struct {
             return error.InvalidWorkingDirectory;
         }
 
-        const resolved = try std.fs.path.resolvePosix(allocator, &.{cwd});
-        errdefer allocator.free(resolved);
-
         const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
 
-        const handle = try fs.vtable.open_file(fs, null, resolved, .{ .readable = true }, creds);
+        const handle = try fs.vtable.open_file(fs, null, cwd, .{ .executable = true }, creds);
         errdefer if (fs.vtable.close_file) |func| {
             func(fs, &handle);
         };
 
         if (handle.metadata.kind != .directory) return error.NotDirectory;
+
+        // Normalize only after lookup has checked every original path component.
+        const resolved = try std.fs.path.resolvePosix(allocator, &.{cwd});
 
         return WorkingDirectory{
             .fs = fs,
@@ -53,22 +53,20 @@ pub const WorkingDirectory = struct {
         allocator.free(self.path);
     }
 
+    /// Accepts an absolute path or a path relative to this working directory.
     pub fn updateCWD(self: *WorkingDirectory, allocator: std.mem.Allocator, new: []const u8) !void {
-        if (new.len == 0 or new[0] != '/') {
-            std.log.err("Must be a abs path", .{});
-            return error.InvalidWorkingDirectory;
-        }
-
-        const resolved = try std.fs.path.resolvePosix(allocator, &.{new});
-        errdefer allocator.free(resolved);
+        if (new.len == 0) return error.FileNotFound;
 
         const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
-        const handle = try self.fs.vtable.open_file(self.fs, null, resolved, .{ .readable = true }, creds);
+        const handle = try self.fs.vtable.open_file(self.fs, &self.handle, new, .{ .executable = true }, creds);
         errdefer if (self.fs.vtable.close_file) |func| {
             func(self.fs, &handle);
         };
 
         if (handle.metadata.kind != .directory) return error.NotDirectory;
+
+        // Keep '..' intact during lookup so it cannot bypass directory search checks.
+        const resolved = try resolvePath(allocator, self.path, new);
 
         if (self.fs.vtable.close_file) |func| {
             func(self.fs, &self.handle);

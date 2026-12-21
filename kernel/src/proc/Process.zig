@@ -165,7 +165,7 @@ pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOpti
         var interp_file = try fs.open(path, .{ .executable = true });
         defer interp_file.close();
 
-        const interp_data = try interp_file.readAlloc(allocator);
+        const interp_data = try interp_file.readAlloc2(allocator, true);
         defer allocator.free(interp_data);
 
         const interp = try mapElf(allocator, interp_data, &vmem, &regions, INTERPRETER_BASE, .DYN);

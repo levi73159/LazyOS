@@ -102,7 +102,7 @@ pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.mode.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
     if (count == 0) return 0;
     if (count > std.math.maxInt(isize)) return errno.EINVAL;
     if (!validateUserRange(frame.rsi, count, .write)) return errno.EFAULT;
@@ -141,7 +141,7 @@ pub fn readv(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.mode.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
 
     var iov: [safety.MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .write, &iov);
@@ -274,7 +274,7 @@ pub fn write(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.mode.writeable) return errno.EACCES;
+    if (!file.handle.flags.mode.writeable) return errno.EBADF;
     if (count == 0) return 0;
     if (count > std.math.maxInt(isize)) return errno.EINVAL;
     if (!validateUserRange(frame.rsi, count, .read)) return errno.EFAULT;
@@ -306,7 +306,7 @@ pub fn writev(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.mode.writeable) return errno.EACCES;
+    if (!file.handle.flags.mode.writeable) return errno.EBADF;
 
     var iov: [MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .read, &iov);
@@ -352,11 +352,8 @@ pub fn open(frame: *SyscallFrame) i64 {
         .executable = false,
     };
     var file = root.fs.FileSystem.getGlobal().openFrom(&process.cwd.handle, path, mode) catch |err| {
-        if (err == error.FileNotFound) {
-            return errno.ENOENT;
-        }
         log.err("Failed to open file {s}: {s}", .{ path, @errorName(err) });
-        return errno.EIO;
+        return errno.convertErrorToErrno(err);
     };
 
     if (flags.DIRECTORY and file.handle.metadata.kind != .directory) {
@@ -485,15 +482,9 @@ pub fn chdir(frame: *SyscallFrame) i64 {
         return errno.EAGAIN;
     };
 
-    const resolved_path = FS.resolvePath(root.heap.allocator(), proc.cwd.path, path) catch |err| {
-        log.err("Failed to resolve path {s}: {s}", .{ path, @errorName(err) });
-        return errno.EIO;
-    };
-    defer root.heap.allocator().free(resolved_path);
-
-    proc.updateCWD(root.heap.allocator(), resolved_path) catch |err| {
-        log.err("Failed to update CWD to {s}: {s}", .{ resolved_path, @errorName(err) });
-        return errno.EIO;
+    proc.updateCWD(root.heap.allocator(), path) catch |err| {
+        log.err("Failed to update CWD to {s}: {s}", .{ path, @errorName(err) });
+        return errno.convertErrorToErrno(err);
     };
 
     return 0;
@@ -517,7 +508,7 @@ pub fn getdents64(frame: *SyscallFrame) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.mode.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
     if (file.handle.metadata.kind != .directory) return errno.ENOTDIR;
 
     if (count == 0) return errno.EINVAL;
