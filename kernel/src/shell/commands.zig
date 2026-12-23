@@ -170,7 +170,7 @@ fn run(s: *Shell, args: []const []const u8) anyerror!void {
     if (!file.handle.flags.mode.executable) return error.NotExecutable;
 
     std.log.debug("File opened: {s}", .{path});
-    const data = try file.readAlloc(s.allocator);
+    const data = try file.readAlloc2(s.allocator, true);
     defer s.allocator.free(data);
 
     std.log.debug("data read", .{});
