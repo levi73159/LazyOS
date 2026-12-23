@@ -46,6 +46,18 @@ pub const WorkingDirectory = struct {
         };
     }
 
+    pub fn copy(self: *WorkingDirectory, allocator: std.mem.Allocator) !WorkingDirectory {
+        const copy_path = try allocator.dupe(u8, self.path);
+        errdefer allocator.free(copy_path);
+
+        const handle = if (self.fs.vtable.dupe_handle) |func| try func(self.fs, &self.handle) else self.handle;
+        return WorkingDirectory{
+            .fs = self.fs,
+            .handle = handle,
+            .path = copy_path,
+        };
+    }
+
     pub fn close(self: *WorkingDirectory, allocator: std.mem.Allocator) void {
         if (self.fs.vtable.close_file) |func| {
             func(self.fs, &self.handle);
@@ -171,6 +183,7 @@ pub const FsVtable = struct {
     stat_file: ?*const fn (fs: *AnyFs, handle: *Handle) anyerror!Metadata = null,
     iter_dir: *const fn (fs: *AnyFs, path: []const u8, creds: Creds) anyerror!DirIterator,
     iter_dir_handle: *const fn (fs: *AnyFs, handle: *const Handle) anyerror!DirIterator,
+    dupe_handle: ?*const fn (fs: *AnyFs, handle: *const Handle) anyerror!Handle = null,
 };
 
 pub const DirIterator = struct {

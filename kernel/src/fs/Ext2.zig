@@ -755,6 +755,7 @@ pub fn mount(disk: *Disk) !FS.AnyFs {
         .stat = &vfsStat,
         .iter_dir = &vfsIterDir,
         .iter_dir_handle = &vfsIterDirHandle,
+        .dupe_handle = &vfsDupeHandle,
     }, .fs_type = .ext2 };
     const bytes = std.mem.asBytes(&ext2);
     @memcpy(anyfs.state[0..bytes.len], bytes);
@@ -917,6 +918,20 @@ fn vfsReadFileAt(fs: *FS.AnyFs, handle: *const FS.Handle, buf: []u8, offset: u64
 fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8, mode: Mode, creds: Creds) !FS.Handle {
     const self: *Self = @ptrCast(@alignCast(&fs.state));
     return self.openFile(cwd, path, mode, creds);
+}
+
+fn vfsDupeHandle(fs: *FS.AnyFs, handle: *const FS.Handle) !FS.Handle {
+    const self: *Self = @ptrCast(@alignCast(&fs.state));
+    if (!handle.opened or handle.metadata.device_id != self.device_id or handle.ctx > std.math.maxInt(u32))
+        return error.BadFileHandle;
+
+    // never dupe root inode, it is always cached and never freed, (except on unmount)
+    if (handle.ctx != ROOT_INODE) {
+        const inode = try self.getInodeNoRef(@intCast(handle.ctx));
+        self.cacheInode(@intCast(handle.ctx), inode);
+    }
+
+    return handle.*; // copy the handle, but don't change the position
 }
 
 fn vfsCloseFile(fs: *FS.AnyFs, handle: *const FS.Handle) void {

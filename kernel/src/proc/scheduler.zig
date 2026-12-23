@@ -437,7 +437,7 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     }
 
     // copy metadata
-    var child_cwd = try FS.WorkingDirectory.open(allocator, process.cwd.fs, process.cwd.path);
+    var child_cwd = try process.cwd.copy(allocator);
     errdefer child_cwd.close(allocator);
 
     var regs = sysframe.toFrame();
@@ -508,8 +508,7 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const new_process = try allocator.create(Process);
     errdefer allocator.destroy(new_process);
-    // new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
-    new_process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = process.cwd.path, .fs = process.cwd.fs }, .load_bias = 0 });
+    new_process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .inherit = &process.cwd }, .load_bias = 0 });
     errdefer new_process.deinit(allocator);
 
     const flags = io.disableInterrupts();
@@ -605,7 +604,7 @@ pub fn exec(args: []const []const u8, envp: []const []const u8, creds: root.proc
 
         std.log.debug("File read, loading ELF...", .{});
 
-        process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = "/", .fs = &fs.inner }, .load_bias = 0 });
+        process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .open = .{ .path = "/", .fs = &fs.inner } }, .load_bias = 0 });
     }
     process.creds = creds;
 

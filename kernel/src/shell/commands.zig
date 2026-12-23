@@ -178,7 +178,7 @@ fn run(s: *Shell, args: []const []const u8) anyerror!void {
     errdefer s.allocator.destroy(process);
 
     std.log.debug("process created", .{});
-    process.* = Process.loadElf(s.allocator, data, .{ .args = args, .env = &.{ "HOME=/home", "PATH=/bin" }, .cwd = .{ .fs = &fs.inner, .path = s.cwd }, .load_bias = 0 }) catch |err| {
+    process.* = Process.loadElf(s.allocator, data, .{ .args = args, .env = &.{ "HOME=/home", "PATH=/bin" }, .cwd = .{ .open = .{ .fs = &fs.inner, .path = s.cwd } }, .load_bias = 0 }) catch |err| {
         std.log.err("Failed to load elf: {s} due to {s}", .{ path, @errorName(err) });
         return err;
     };
