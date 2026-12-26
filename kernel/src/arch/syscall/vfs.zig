@@ -7,6 +7,7 @@ const scheduler = root.proc.scheduler;
 const File = root.fs.File;
 const FS = root.fs.FileSystem;
 const safety = root.safety;
+const Mode = FS.Mode;
 
 const log = std.log.scoped(._sysvfs);
 
@@ -101,7 +102,7 @@ pub fn read(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
     if (count == 0) return 0;
     if (count > std.math.maxInt(isize)) return errno.EINVAL;
     if (!validateUserRange(frame.rsi, count, .write)) return errno.EFAULT;
@@ -140,7 +141,7 @@ pub fn readv(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
 
     var iov: [safety.MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .write, &iov);
@@ -198,7 +199,13 @@ pub fn openat(frame: *SyscallFrame) i64 {
     } else null;
 
     const flags: std.os.linux.O = @bitCast(flags_int);
-    var file = (if (dir_handle) |handle| FS.getGlobal().openFrom(handle, path) else FS.getGlobal().open(path)) catch |err| return errno.convertErrorToErrno(err);
+    const access_mode = Mode{
+        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
+        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
+        .executable = false,
+    };
+
+    var file = (if (dir_handle) |handle| FS.getGlobal().openFrom(handle, path, access_mode) else FS.getGlobal().open(path, access_mode)) catch |err| return errno.convertErrorToErrno(err);
 
     if (flags.DIRECTORY and file.handle.metadata.kind != .directory) {
         file.close();
@@ -206,11 +213,9 @@ pub fn openat(frame: *SyscallFrame) i64 {
     }
 
     file.handle.flags = .{
-        .nonblocking = flags.NONBLOCK,
-        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
-        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
+        .mode = access_mode,
         .seekable = true,
-        .executable = false,
+        .nonblocking = flags.NONBLOCK,
     };
 
     const fd = process.fd_table.allocAndSet(file) orelse {
@@ -269,7 +274,7 @@ pub fn write(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.writeable) return errno.EACCES;
+    if (!file.handle.flags.mode.writeable) return errno.EBADF;
     if (count == 0) return 0;
     if (count > std.math.maxInt(isize)) return errno.EINVAL;
     if (!validateUserRange(frame.rsi, count, .read)) return errno.EFAULT;
@@ -301,7 +306,7 @@ pub fn writev(frame: *SyscallFrame, restartable: *bool) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.writeable) return errno.EACCES;
+    if (!file.handle.flags.mode.writeable) return errno.EBADF;
 
     var iov: [MAX_IOVECS]File.iovec = undefined;
     const status = copyUserIovecs(frame.rsi, count, .read, &iov);
@@ -340,12 +345,15 @@ pub fn open(frame: *SyscallFrame) i64 {
     log.info("Opening file: {s}", .{path});
 
     const flags: std.os.linux.O = @bitCast(@as(u32, @intCast(frame.rsi)));
-    var file = root.fs.FileSystem.getGlobal().openFrom(&process.cwd.handle, path) catch |err| {
-        if (err == error.FileNotFound) {
-            return errno.ENOENT;
-        }
+
+    const mode = Mode{
+        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
+        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
+        .executable = false,
+    };
+    var file = root.fs.FileSystem.getGlobal().openFrom(&process.cwd.handle, path, mode) catch |err| {
         log.err("Failed to open file {s}: {s}", .{ path, @errorName(err) });
-        return errno.EIO;
+        return errno.convertErrorToErrno(err);
     };
 
     if (flags.DIRECTORY and file.handle.metadata.kind != .directory) {
@@ -354,11 +362,9 @@ pub fn open(frame: *SyscallFrame) i64 {
     }
 
     file.handle.flags = .{
+        .mode = mode,
         .nonblocking = flags.NONBLOCK,
-        .readable = flags.ACCMODE == .RDONLY or flags.ACCMODE == .RDWR,
-        .writeable = flags.ACCMODE == .WRONLY or flags.ACCMODE == .RDWR,
         .seekable = true,
-        .executable = false,
     };
 
     if (process.fd_table.allocAndSet(file)) |fd| {
@@ -476,15 +482,9 @@ pub fn chdir(frame: *SyscallFrame) i64 {
         return errno.EAGAIN;
     };
 
-    const resolved_path = FS.resolvePath(root.heap.allocator(), proc.cwd.path, path) catch |err| {
-        log.err("Failed to resolve path {s}: {s}", .{ path, @errorName(err) });
-        return errno.EIO;
-    };
-    defer root.heap.allocator().free(resolved_path);
-
-    proc.updateCWD(root.heap.allocator(), resolved_path) catch |err| {
-        log.err("Failed to update CWD to {s}: {s}", .{ resolved_path, @errorName(err) });
-        return errno.EIO;
+    proc.updateCWD(root.heap.allocator(), path) catch |err| {
+        log.err("Failed to update CWD to {s}: {s}", .{ path, @errorName(err) });
+        return errno.convertErrorToErrno(err);
     };
 
     return 0;
@@ -508,7 +508,7 @@ pub fn getdents64(frame: *SyscallFrame) i64 {
         return errno.EBADF;
     };
 
-    if (!file.handle.flags.readable) return errno.EACCES;
+    if (!file.handle.flags.mode.readable) return errno.EBADF;
     if (file.handle.metadata.kind != .directory) return errno.ENOTDIR;
 
     if (count == 0) return errno.EINVAL;
@@ -618,11 +618,11 @@ pub fn fcntl(frame: *SyscallFrame) i64 {
             return 0;
         },
         std.os.linux.F.GETFL => {
-            return if (file.handle.flags.readable and file.handle.flags.writeable)
+            return if (file.handle.flags.mode.readable and file.handle.flags.mode.writeable)
                 O_RDWR
-            else if (file.handle.flags.readable)
+            else if (file.handle.flags.mode.readable)
                 O_RDONLY
-            else if (file.handle.flags.writeable)
+            else if (file.handle.flags.mode.writeable)
                 O_WRONLY
             else
                 0;

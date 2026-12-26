@@ -437,7 +437,7 @@ pub fn copyProcess(parent: *Task, sysframe: *const arch.registers.SyscallFrame, 
     }
 
     // copy metadata
-    var child_cwd = try FS.WorkingDirectory.open(allocator, process.cwd.fs, process.cwd.path);
+    var child_cwd = try process.cwd.copy(allocator);
     errdefer child_cwd.close(allocator);
 
     var regs = sysframe.toFrame();
@@ -503,13 +503,12 @@ pub fn syscallExec(file: *FS.File, args: []const []const u8, envp: []const []con
 
     const process = getCurrentProcess() orelse return error.ProcessNotFound;
 
-    const data = try file.readAlloc(allocator);
+    const data = try file.readAlloc2(allocator, true);
     defer allocator.free(data);
 
     const new_process = try allocator.create(Process);
     errdefer allocator.destroy(new_process);
-    // new_process.* = try Process.loadElf(data, allocator, args, envp, .{ .path = process.cwd.path, .fs = process.cwd.fs });
-    new_process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = process.cwd.path, .fs = process.cwd.fs }, .load_bias = 0 });
+    new_process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .inherit = &process.cwd }, .load_bias = 0 });
     errdefer new_process.deinit(allocator);
 
     const flags = io.disableInterrupts();
@@ -589,24 +588,23 @@ pub fn exec(args: []const []const u8, envp: []const []const u8, creds: root.proc
     {
         const file_path = args[0];
         const fs = root.fs.FileSystem.getGlobal();
-        var file = fs.open(file_path) catch |err| {
+        var file = fs.open(file_path, .{ .executable = true }) catch |err| {
             log.err("Failed to open file: {s}", .{@errorName(err)});
             return error.FileNotFound;
         };
         defer file.close();
 
-        if (!file.handle.flags.executable) {
-            log.err("File is not executable: {s}", .{file_path});
-            return error.NotExecutable;
-        }
+        std.log.debug("File open, reading...", .{});
 
-        const data = file.readAlloc(allocator) catch |err| {
+        const data = file.readAlloc2(allocator, true) catch |err| {
             log.err("Failed to read file: {s}", .{@errorName(err)});
             return error.FileReadError;
         };
         defer allocator.free(data);
 
-        process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .path = "/", .fs = &fs.inner }, .load_bias = 0 });
+        std.log.debug("File read, loading ELF...", .{});
+
+        process.* = try Process.loadElf(allocator, data, .{ .args = args, .env = envp, .cwd = .{ .open = .{ .path = "/", .fs = &fs.inner } }, .load_bias = 0 });
     }
     process.creds = creds;
 

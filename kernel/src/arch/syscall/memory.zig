@@ -263,7 +263,7 @@ pub fn mmap(frame: *SyscallFrame) i64 {
         mapAnonymous(process, va, size, page_flags, .mmap, fixed) catch return errno.ENOMEM;
     } else {
         const file = process.getFile(@intCast(fd)) orelse return errno.EBADF;
-        if (file.handle.flags.readable == false) {
+        if (file.handle.flags.mode.readable == false) {
             log.err("EBADF: fd(r8={d}) is not readable", .{fd});
             return errno.EACCES;
         }

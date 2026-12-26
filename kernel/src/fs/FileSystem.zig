@@ -2,6 +2,8 @@ const std = @import("std");
 const root = @import("root");
 const Disk = root.dev.Disk;
 
+pub const Creds = root.proc.Credentials; // Creds also accessible via FS.Creds, but this is more convenient for the filesystem implementation
+
 const Iso9660 = @import("Iso9660.zig");
 const Ext2 = @import("Ext2.zig");
 
@@ -25,20 +27,34 @@ pub const WorkingDirectory = struct {
             return error.InvalidWorkingDirectory;
         }
 
-        const resolved = try std.fs.path.resolvePosix(allocator, &.{cwd});
-        errdefer allocator.free(resolved);
+        const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
 
-        const handle = try fs.vtable.open_file(fs, null, resolved);
+        const handle = try fs.vtable.open_file(fs, null, cwd, .{ .executable = true }, creds);
         errdefer if (fs.vtable.close_file) |func| {
             func(fs, &handle);
         };
 
         if (handle.metadata.kind != .directory) return error.NotDirectory;
 
+        // Normalize only after lookup has checked every original path component.
+        const resolved = try std.fs.path.resolvePosix(allocator, &.{cwd});
+
         return WorkingDirectory{
             .fs = fs,
             .handle = handle,
             .path = resolved,
+        };
+    }
+
+    pub fn copy(self: *WorkingDirectory, allocator: std.mem.Allocator) !WorkingDirectory {
+        const copy_path = try allocator.dupe(u8, self.path);
+        errdefer allocator.free(copy_path);
+
+        const handle = if (self.fs.vtable.dupe_handle) |func| try func(self.fs, &self.handle) else self.handle;
+        return WorkingDirectory{
+            .fs = self.fs,
+            .handle = handle,
+            .path = copy_path,
         };
     }
 
@@ -49,21 +65,20 @@ pub const WorkingDirectory = struct {
         allocator.free(self.path);
     }
 
+    /// Accepts an absolute path or a path relative to this working directory.
     pub fn updateCWD(self: *WorkingDirectory, allocator: std.mem.Allocator, new: []const u8) !void {
-        if (new.len == 0 or new[0] != '/') {
-            std.log.err("Must be a abs path", .{});
-            return error.InvalidWorkingDirectory;
-        }
+        if (new.len == 0) return error.FileNotFound;
 
-        const resolved = try std.fs.path.resolvePosix(allocator, &.{new});
-        errdefer allocator.free(resolved);
-
-        const handle = try self.fs.vtable.open_file(self.fs, null, resolved);
+        const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+        const handle = try self.fs.vtable.open_file(self.fs, &self.handle, new, .{ .executable = true }, creds);
         errdefer if (self.fs.vtable.close_file) |func| {
             func(self.fs, &handle);
         };
 
         if (handle.metadata.kind != .directory) return error.NotDirectory;
+
+        // Keep '..' intact during lookup so it cannot bypass directory search checks.
+        const resolved = try resolvePath(allocator, self.path, new);
 
         if (self.fs.vtable.close_file) |func| {
             func(self.fs, &self.handle);
@@ -129,10 +144,22 @@ pub const Metadata = struct {
     changed: Timestep,
 };
 
-pub const FileFlags = packed struct {
+pub const Mode = packed struct {
     readable: bool = false,
     writeable: bool = false,
     executable: bool = false,
+
+    pub fn alwaysX(self: Mode) Mode {
+        return Mode{
+            .readable = self.readable,
+            .writeable = self.writeable,
+            .executable = true,
+        };
+    }
+};
+
+pub const FileFlags = packed struct {
+    mode: Mode = .{},
     seekable: bool = false,
     nonblocking: bool = false,
 };
@@ -150,12 +177,13 @@ pub const FileSysetmType = enum { iso9660, ext2 };
 pub const FsVtable = struct {
     read_file: *const fn (fs: *AnyFs, handle: *Handle, buf: []u8) anyerror!usize,
     read_file_at: ?*const fn (fs: *AnyFs, handle: *const Handle, buf: []u8, offset: u64) anyerror!usize = null,
-    open_file: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8) anyerror!Handle,
+    open_file: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8, mode: Mode, creds: Creds) anyerror!Handle,
     close_file: ?*const fn (fs: *AnyFs, handle: *const Handle) void = null,
-    stat: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8) anyerror!Metadata,
+    stat: *const fn (fs: *AnyFs, cwd: ?*const Handle, path: []const u8, creds: Creds) anyerror!Metadata,
     stat_file: ?*const fn (fs: *AnyFs, handle: *Handle) anyerror!Metadata = null,
-    iter_dir: *const fn (fs: *AnyFs, path: []const u8) anyerror!DirIterator,
+    iter_dir: *const fn (fs: *AnyFs, path: []const u8, creds: Creds) anyerror!DirIterator,
     iter_dir_handle: *const fn (fs: *AnyFs, handle: *const Handle) anyerror!DirIterator,
+    dupe_handle: ?*const fn (fs: *AnyFs, handle: *const Handle) anyerror!Handle = null,
 };
 
 pub const DirIterator = struct {
@@ -259,8 +287,9 @@ fn convertToError(err: anyerror) Error {
     return error.Unexpected;
 }
 
-pub fn open(self: *Self, path: []const u8) Error!File {
-    const handle = self.inner.vtable.open_file(&self.inner, null, path) catch |err| return convertToError(err);
+pub fn open(self: *Self, path: []const u8, mode: Mode) Error!File {
+    const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+    const handle = self.inner.vtable.open_file(&self.inner, null, path, mode, creds) catch |err| return convertToError(err);
 
     return File{
         .handle = handle,
@@ -269,8 +298,9 @@ pub fn open(self: *Self, path: []const u8) Error!File {
     };
 }
 
-pub fn openFrom(self: *Self, dir: *const Handle, path: []const u8) Error!File {
-    const handle = self.inner.vtable.open_file(&self.inner, dir, path) catch |err| return convertToError(err);
+pub fn openFrom(self: *Self, dir: *const Handle, path: []const u8, mode: Mode) Error!File {
+    const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+    const handle = self.inner.vtable.open_file(&self.inner, dir, path, mode, creds) catch |err| return convertToError(err);
 
     return File{
         .handle = handle,
@@ -312,11 +342,13 @@ pub fn write(_: *File, _: []const u8) Error!usize {
 }
 
 pub fn stat(self: *Self, path: []const u8) Error!Metadata {
-    return self.inner.vtable.stat(&self.inner, null, path) catch |err| return convertToError(err);
+    const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+    return self.inner.vtable.stat(&self.inner, null, path, creds) catch |err| return convertToError(err);
 }
 
 pub fn statFrom(self: *Self, dir: *const Handle, path: []const u8) Error!Metadata {
-    return self.inner.vtable.stat(&self.inner, dir, path) catch |err| return convertToError(err);
+    const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+    return self.inner.vtable.stat(&self.inner, dir, path, creds) catch |err| return convertToError(err);
 }
 
 pub fn statFile(self: *File) Error!Metadata {
@@ -345,7 +377,8 @@ pub fn close(self: *File) void {
 }
 
 pub fn it(self: *Self, path: []const u8) Error!DirIterator {
-    const iter = self.inner.vtable.iter_dir(&self.inner, path) catch |err| return convertToError(err);
+    const creds: Creds = if (root.proc.scheduler.getCurrentProcess()) |proc| proc.creds else .{};
+    const iter = self.inner.vtable.iter_dir(&self.inner, path, creds) catch |err| return convertToError(err);
     return iter;
 }
 

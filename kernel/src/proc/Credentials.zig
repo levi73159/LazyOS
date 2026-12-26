@@ -19,6 +19,21 @@ sgid: u32 = 0,
 sup_groups: [MAX_GROUPS]u32 = @splat(0),
 sup_groups_count: u32 = 0,
 
+pub fn init(ruid: u32, rgid: u32) Self {
+    return Self{
+        .ruid = ruid,
+        .euid = ruid,
+        .suid = ruid,
+
+        .rgid = rgid,
+        .egid = rgid,
+        .sgid = rgid,
+
+        .sup_groups = @splat(0),
+        .sup_groups_count = 0,
+    };
+}
+
 pub fn isRoot(self: Self) bool {
     return self.euid == 0;
 }

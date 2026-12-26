@@ -197,7 +197,7 @@ fn main(_: *Screen) !void {
     console.print("Optimize mode: {s}\n", .{@tagName(builtin.mode)});
     console.print("Running userland shell...\n", .{});
 
-    scheduler.exec(&.{"/bin/shell"}, &.{ "HOME=/", "PATH=/bin" }, .{}) catch |err| {
+    scheduler.exec(&.{"/bin/shell"}, &.{ "HOME=/", "PATH=/bin" }, .init(1000, 2000)) catch |err| {
         log.err("Failed to exec shell: {s}", .{@errorName(err)});
         log.err("Starting shell in kernel mode...", .{});
 

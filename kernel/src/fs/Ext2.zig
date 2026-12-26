@@ -1,5 +1,7 @@
 const std = @import("std");
 const root = @import("root");
+const Mode = root.fs.FileSystem.Mode;
+const Creds = root.proc.Credentials;
 
 const FS = root.fs.FileSystem;
 const FileHandle = FS.Handle;
@@ -16,18 +18,18 @@ const log = std.log.scoped(._ext2);
 pub const EXT2_SIGNATURE = 0xEF53;
 
 // Permissions
-pub const OTHER_EXE_PERM = 0x001;
-pub const OTHER_WRITE_PERM = 0x002;
-pub const OTHER_READ_PERM = 0x004;
-pub const GROUP_EXE_PERM = 0x008;
-pub const GROUP_WRITE_PERM = 0x010;
-pub const GROUP_READ_PERM = 0x020;
-pub const USER_EXE_PERM = 0x040;
-pub const USER_WRITE_PERM = 0x080;
-pub const USER_READ_PERM = 0x100;
-pub const STICKY_BIT_PERM = 0x200;
-pub const SET_GROUP_ID_PERM = 0x400;
-pub const SET_USER_ID_PERM = 0x800;
+pub const OTHER_EXE_PERM = 0o0001;
+pub const OTHER_WRITE_PERM = 0o0002;
+pub const OTHER_READ_PERM = 0o0004;
+pub const GROUP_EXE_PERM = 0o0010;
+pub const GROUP_WRITE_PERM = 0o0020;
+pub const GROUP_READ_PERM = 0o0040;
+pub const USER_EXE_PERM = 0o0100;
+pub const USER_WRITE_PERM = 0o0200;
+pub const USER_READ_PERM = 0o0400;
+pub const STICKY_BIT_PERM = 0o1000;
+pub const SET_GROUP_ID_PERM = 0o2000;
+pub const SET_USER_ID_PERM = 0o4000;
 
 // Type
 pub const TYPE_FIFO = 0x1000;
@@ -568,11 +570,45 @@ fn findInDir(self: *Self, dir_inode: *const Inode, name: []const u8) !?u32 {
     return null;
 }
 
-fn find(self: *Self, path: []const u8) !?InodeWNumber {
-    return self.findFrom(null, path);
+fn find(self: *Self, path: []const u8, mode: Mode, creds: Creds) !?InodeWNumber {
+    return self.findFrom(null, path, mode, creds);
 }
 
-fn findFrom(self: *Self, cwd: ?*const FileHandle, path: []const u8) !?InodeWNumber {
+fn checkPerms(inode: *const Inode, mode: Mode, creds: Creds) bool {
+    if (creds.isRoot()) {
+        return !mode.executable or inode.type_and_perms & 0o111 != 0 or inode.isDir(); // root can read/write any file, but can only execute files that have executable bit set
+    }
+
+    const perms = inode.type_and_perms & 0xFFF;
+    const user_perms = (perms >> 6) & 0o7;
+    const group_perms = (perms >> 3) & 0o7;
+    const other_perms = perms & 0o7;
+
+    var bitmask: u16 = 0;
+    bitmask |= if (mode.readable) 0o4 else 0;
+    bitmask |= if (mode.writeable) 0o2 else 0;
+    bitmask |= if (mode.executable) 0o1 else 0;
+
+    const user_id = inode.userid;
+    const group_id = inode.groupid;
+
+    var in_group = creds.egid == group_id;
+    if (!in_group) {
+        for (creds.getGroups()) |gid| {
+            if (gid == group_id) {
+                in_group = true;
+                break;
+            }
+        }
+    }
+
+    const perms_to_check = if (creds.euid == user_id) user_perms else if (in_group) group_perms else other_perms;
+    const allowed = (perms_to_check & bitmask) == bitmask;
+
+    return allowed;
+}
+
+fn findFrom(self: *Self, cwd: ?*const FileHandle, path: []const u8, mode: Mode, creds: Creds) !?InodeWNumber {
     if (path.len == 0) return error.FileNotFound;
 
     var inode_num: u32 = ROOT_INODE;
@@ -598,6 +634,14 @@ fn findFrom(self: *Self, cwd: ?*const FileHandle, path: []const u8) !?InodeWNumb
             log.warn("Not a directory", .{});
             return null;
         }
+
+        // Traversing a directory requires search access, independent of the final file's mode.
+        if (!checkPerms(&current_inode, .{ .executable = true }, creds)) {
+            log.debug("Permission denied for '{s}'", .{component});
+            return error.PermissionDenied;
+        }
+
+        // check permissions here
         inode_num = try self.findInDir(&current_inode, component) orelse {
             log.warn("File not found", .{});
             return null;
@@ -610,20 +654,25 @@ fn findFrom(self: *Self, cwd: ?*const FileHandle, path: []const u8) !?InodeWNumb
 
     if (inode_num == ROOT_INODE) log.warn("Root inode found", .{});
 
+    if (!checkPerms(&current_inode, mode, creds)) {
+        log.debug("Permission denied for '{s}'", .{path});
+        return error.PermissionDenied;
+    }
+
     return InodeWNumber{
         .inode = current_inode,
         .number = inode_num,
     };
 }
 
-pub fn openFile(self: *Self, cwd: ?*const FileHandle, path: []const u8) !FileHandle {
-    if (try self.findFrom(cwd, path)) |inode| {
+pub fn openFile(self: *Self, cwd: ?*const FileHandle, path: []const u8, mode: Mode, creds: Creds) !FileHandle {
+    if (try self.findFrom(cwd, path, mode, creds)) |inode| {
         if (inode.number != ROOT_INODE) self.cacheInode(inode.number, inode.inode);
         return FileHandle{
             .size = inode.inode.size(),
             .pos = 0,
             .ctx = inode.number,
-            .flags = .{ .readable = true, .executable = true, .writeable = true, .seekable = true },
+            .flags = .{ .mode = mode, .seekable = true },
             .opened = true,
             .metadata = extractMetadata(inode, self.block_size, self.device_id),
         };
@@ -706,6 +755,7 @@ pub fn mount(disk: *Disk) !FS.AnyFs {
         .stat = &vfsStat,
         .iter_dir = &vfsIterDir,
         .iter_dir_handle = &vfsIterDirHandle,
+        .dupe_handle = &vfsDupeHandle,
     }, .fs_type = .ext2 };
     const bytes = std.mem.asBytes(&ext2);
     @memcpy(anyfs.state[0..bytes.len], bytes);
@@ -865,9 +915,23 @@ fn vfsReadFileAt(fs: *FS.AnyFs, handle: *const FS.Handle, buf: []u8, offset: u64
     return done;
 }
 
-fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) !FS.Handle {
+fn vfsOpenFile(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8, mode: Mode, creds: Creds) !FS.Handle {
     const self: *Self = @ptrCast(@alignCast(&fs.state));
-    return self.openFile(cwd, path);
+    return self.openFile(cwd, path, mode, creds);
+}
+
+fn vfsDupeHandle(fs: *FS.AnyFs, handle: *const FS.Handle) !FS.Handle {
+    const self: *Self = @ptrCast(@alignCast(&fs.state));
+    if (!handle.opened or handle.metadata.device_id != self.device_id or handle.ctx > std.math.maxInt(u32))
+        return error.BadFileHandle;
+
+    // never dupe root inode, it is always cached and never freed, (except on unmount)
+    if (handle.ctx != ROOT_INODE) {
+        const inode = try self.getInodeNoRef(@intCast(handle.ctx));
+        self.cacheInode(@intCast(handle.ctx), inode);
+    }
+
+    return handle.*; // copy the handle, but don't change the position
 }
 
 fn vfsCloseFile(fs: *FS.AnyFs, handle: *const FS.Handle) void {
@@ -908,17 +972,17 @@ fn extractMetadata(inode: InodeWNumber, blk_size: u32, device_id: u64) FS.Metada
     };
 }
 
-fn vfsStat(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8) !FS.Metadata {
+fn vfsStat(fs: *FS.AnyFs, cwd: ?*const FS.Handle, path: []const u8, creds: Creds) !FS.Metadata {
     const self: *Self = @ptrCast(@alignCast(&fs.state));
 
-    const inode = try self.findFrom(cwd, path) orelse return error.FileNotFound;
+    const inode = try self.findFrom(cwd, path, .{}, creds) orelse return error.FileNotFound;
 
     return extractMetadata(inode, self.block_size, self.device_id);
 }
 
-fn vfsIterDir(fs: *FS.AnyFs, path: []const u8) !FS.DirIterator {
+fn vfsIterDir(fs: *FS.AnyFs, path: []const u8, creds: Creds) !FS.DirIterator {
     const self: *Self = @ptrCast(@alignCast(&fs.state));
-    const inode = try self.find(path) orelse return error.FileNotFound;
+    const inode = try self.find(path, .{ .readable = true }, creds) orelse return error.FileNotFound;
     return createDirIterator(fs, &inode.inode);
 }
 

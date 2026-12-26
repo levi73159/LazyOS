@@ -100,9 +100,13 @@ pub fn updateCWD(self: *Self, allocator: std.mem.Allocator, new: []const u8) !vo
     return self.cwd.updateCWD(allocator, new);
 }
 
-const CWD = struct {
-    fs: *FS.AnyFs,
-    path: []const u8,
+const CWD = union(enum) {
+    open: struct {
+        fs: *FS.AnyFs,
+        path: []const u8,
+    },
+    // Borrowed during loading; the new process retains its own handle and path.
+    inherit: *FS.WorkingDirectory,
 };
 
 const LoadOptions = struct {
@@ -162,10 +166,10 @@ pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOpti
 
     const app = try mapElf(allocator, data, &vmem, &regions, options.load_bias, .EXEC);
     const interp: ?LoadedElf = if (app.interp_path) |path| blk: {
-        var interp_file = try fs.open(path);
+        var interp_file = try fs.open(path, .{ .executable = true });
         defer interp_file.close();
 
-        const interp_data = try interp_file.readAlloc(allocator);
+        const interp_data = try interp_file.readAlloc2(allocator, true);
         defer allocator.free(interp_data);
 
         const interp = try mapElf(allocator, interp_data, &vmem, &regions, INTERPRETER_BASE, .DYN);
@@ -272,7 +276,10 @@ pub fn loadElf(allocator: std.mem.Allocator, data: []const u8, options: LoadOpti
         .tls_base = USER_TLS_BASE,
         .tls_size = tls_total_size,
         .tcb_base = tcb_addr,
-        .cwd = try .open(allocator, options.cwd.fs, options.cwd.path),
+        .cwd = switch (options.cwd) {
+            .open => |cwd| try .open(allocator, cwd.fs, cwd.path),
+            .inherit => |cwd| try cwd.copy(allocator),
+        },
     };
 }
 

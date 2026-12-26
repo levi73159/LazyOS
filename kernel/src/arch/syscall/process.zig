@@ -125,10 +125,8 @@ pub fn execve(frame: *SyscallFrame, simd: SIMD_PTR) i64 {
     const process = scheduler.getCurrentProcess() orelse return errno.EAGAIN;
 
     const fs = root.fs.FileSystem.getGlobal();
-    var file = fs.openFrom(&process.cwd.handle, path) catch |err| return errno.convertErrorToErrno(err);
+    var file = fs.openFrom(&process.cwd.handle, path, .{ .executable = true }) catch |err| return errno.convertErrorToErrno(err);
     defer file.close();
-
-    if (!file.handle.flags.executable) return errno.EACCES;
 
     const allocator = root.heap.allocator();
 
