@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Install host dependencies for building and running LazyOS.
-# Supports Debian/Ubuntu (apt), Arch (pacman + AUR), and Fedora (dnf).
+# Supports Debian/Ubuntu (apt), Arch (pacman + AUR), Fedora (dnf),
+# and openSUSE (zypper; musl and genext2fs may need additional repositories).
 #
 set -euo pipefail
 
@@ -54,14 +55,49 @@ install_dnf() {
     qemu-system-x86 qemu-ui-sdl edk2-ovmf gdisk parted gdb 
 }
 
+install_zypper() {
+  echo ">> Installing packages with zypper..."
+  $SUDO zypper --non-interactive install \
+    git gcc make binutils linux-glibc-devel \
+    autoconf automake gettext-tools bison gperf m4 makeinfo texinfo \
+    patch perl gzip tar wget xz \
+    nasm mtools dosfstools parted gptfdisk xorriso ImageMagick \
+    qemu-x86 qemu-ui-sdl qemu-ovmf-x86_64 gdb
+
+  # These are not available in every openSUSE release's standard repositories.
+  # Use only repositories already configured by the user.
+  local extra_packages=()
+  if ! command -v musl-gcc >/dev/null 2>&1; then
+    extra_packages+=(musl-gcc musl-devel musl-libc-static)
+  fi
+  if ! command -v genext2fs >/dev/null 2>&1; then
+    extra_packages+=(genext2fs)
+  fi
+  if [ "${#extra_packages[@]}" -gt 0 ]; then
+    if ! $SUDO zypper --non-interactive install "${extra_packages[@]}"; then
+      echo "!! musl-gcc (with musl development files) and genext2fs are required." >&2
+      echo "!! Install them manually or configure a trusted repository for your openSUSE release, then rerun this script." >&2
+      echo "!! No additional repositories were added. See DEPENDENCIES.md." >&2
+      return 1
+    fi
+  fi
+  # Older ImageMagick packages may provide convert instead of magick.
+  if ! command -v magick >/dev/null 2>&1 && command -v convert >/dev/null 2>&1; then
+    echo ">> Adding 'magick' shim -> convert"
+    $SUDO ln -sf "$(command -v convert)" /usr/local/bin/magick
+  fi
+}
+
 if command -v apt-get >/dev/null 2>&1; then
   install_apt
 elif command -v pacman >/dev/null 2>&1; then
   install_arch
+elif command -v zypper >/dev/null 2>&1; then
+  install_zypper
 elif command -v dnf >/dev/null 2>&1; then
   install_dnf
 else
-  echo "Unsupported distro: need apt-get, pacman, or dnf." >&2
+  echo "Unsupported distro: need apt-get, pacman, zypper, or dnf." >&2
   exit 1
 fi
 
@@ -70,7 +106,7 @@ cat <<'EOF'
 Host packages installed.
 
 Next steps:
-  zvm i 0.17.1 --zls  # or put zig 0.16.0 on your PATH
+  zvm i 0.17.1 --zls
   git submodule update --init --recursive
   make -C limine
   zig build run

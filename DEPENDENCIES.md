@@ -3,13 +3,14 @@
 Everything needed to build and run LazyOS on a fresh Linux host.
 
 You can install everything automatically with [`scripts/install-deps.sh`](scripts/install-deps.sh)
-(supports `apt`, `pacman` with `yay`/`paru`, and Fedora `dnf`), or follow the manual steps below.
+(supports `apt`, `pacman` with `yay`/`paru`, Fedora `dnf`, and openSUSE `zypper`),
+or follow the manual steps below. See the openSUSE repository prerequisites below.
 The lists include Coreutils bootstrap tools for a fresh checkout, QEMU graphical
 support, GDB, and the optional VDI conversion tools. Zig is installed separately.
 
 ## Toolchain
 
-- **Zig 0.16.0** — exact version. Get it via [zvm](https://github.com/tristanisham/zvm) (`zvm install 0.16.0`) or download from <https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz> and put it on your `PATH`. (Distro `zig` packages track the latest release and usually won't be 0.16.0.)
+- **Zig 0.17.1** — exact version. Get it via [zvm](https://github.com/tristanisham/zvm) (`zvm install 0.17.1`) or download from <https://ziglang.org/download> and put it on your `PATH`. (Distro `zig` packages track the latest release and usually won't be 0.17.1.)
 
 ## Host packages
 
@@ -51,6 +52,35 @@ sudo dnf install -y \
   mtools dosfstools genext2fs xorriso ImageMagick \
   qemu-system-x86 qemu-ui-sdl qemu-img edk2-ovmf gdisk parted gdb python3
 ```
+
+### openSUSE (zypper)
+
+```sh
+sudo zypper --non-interactive install \
+  git gcc make binutils linux-glibc-devel \
+  autoconf automake gettext-tools bison gperf m4 makeinfo texinfo \
+  patch perl gzip tar wget xz \
+  nasm mtools dosfstools parted gptfdisk xorriso ImageMagick \
+  qemu-x86 qemu-ui-sdl qemu-ovmf-x86_64 gdb
+```
+
+`musl-gcc`, musl headers/libraries, and `genext2fs` are also required. They may
+need an additional repository matching your openSUSE release or a manual
+installation; they are absent from the official Tumbleweed OSS x86_64 package
+index checked when this support was added. The installer attempts to install
+`musl-gcc musl-devel musl-libc-static` and `genext2fs` from your configured
+repositories when their commands are missing, and stops with an explanation
+if that fails. It never adds repositories automatically. An existing custom
+musl installation must include its development headers and libraries.
+
+openSUSE supplies `autopoint` through `gettext-tools`, `makeinfo` through its
+own package, and `texi2pdf` through `texinfo`. See the
+[official package index](https://download.opensuse.org/tumbleweed/repo/oss/x86_64/)
+and [openSUSE firmware documentation](https://doc.opensuse.org/documentation/leap/virtualization/html/book-virtualization/cha-vt-installation.html).
+For optional VDI output, install `qemu-tools` (`qemu-img`) and `python3`.
+The QEMU firmware path still needs adjustment for openSUSE as described below.
+This branch has been checked with mocked package managers, not a clean
+openSUSE installation.
 
 Coreutils runs `./bootstrap` when `configure` is absent. Its prerequisites are
 listed in `vendor/coreutils/bootstrap.conf`, including `makeinfo` and `texi2pdf`.
