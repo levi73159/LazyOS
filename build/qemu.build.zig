@@ -14,8 +14,13 @@ pub fn addSteps(b: *std.Build, opts: Options, img: Image) void {
         "-display", opts.display,
         "-serial",  "stdio",
         "-m",       "4G",
-        "-bios",    findOVMF(b),
     });
+    if (findOVMF(b)) |ovmf_path| {
+        run_cmd.addArgs(&.{ "-bios", ovmf_path });
+    } else {
+        const missing = b.addFail("OVMF firmware file not found. Please use the -DOVMF option to specify the path to the OVMF firmware file.");
+        run_cmd.step.dependOn(&missing.step);
+    }
     if (opts.stal) {
         run_cmd.addArgs(&.{ "-no-reboot", "-no-shutdown" });
     }
@@ -32,7 +37,7 @@ pub fn addSteps(b: *std.Build, opts: Options, img: Image) void {
     b.step("debug", "Debug the operating system").dependOn(&debug_cmd.step);
 }
 
-fn findOVMF(b: *std.Build) []const u8 {
+fn findOVMF(b: *std.Build) ?[]const u8 {
     const arch_paths = [_][]const u8{
         "/usr/share/ovmf/x64/OVMF.4m.fd",
         "/usr/share/edk2/x64/OVMF.4m.fd",
@@ -59,6 +64,8 @@ fn findOVMF(b: *std.Build) []const u8 {
         "/usr/share/qemu/ovmf-x86_64.bin",
     };
 
+    const paths = arch_paths ++ debian_paths ++ fedora_paths ++ opensuse_paths;
+
     const ovmf_path = b.option([]const u8, "OVMF", "Path to OVMF firmware file (e.g. /usr/share/ovmf/x64/OVMF.4m.fd)") orelse null;
     if (ovmf_path) |p| return p;
 
@@ -67,44 +74,15 @@ fn findOVMF(b: *std.Build) []const u8 {
         .linux => {},
         // TODO: add support for other OSes
         else => {
-            std.debug.print("Warning: OVMF firmware path detection is only implemented for Linux. Please use the -DOVMF option to specify the path to the OVMF firmware file.\n", .{});
-            std.process.exit(1);
+            std.debug.print("Warning: OVMF firmware path detection is only implemented and tested for Linux.\n", .{});
         },
     }
 
-    const distro_id = getDistro(b) catch |err| {
-        std.debug.print("Warning: failed to detect Linux distro ID when searching for OVMF firmware: {any}\n", .{err});
-        std.debug.print("Please use the -DOVMF path to manually use the OVMF file", .{});
-        std.process.exit(1);
-    };
-
-    if (std.mem.eql(u8, distro_id, "arch")) {
-        for (arch_paths) |path| {
-            std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch continue;
-            return path;
-        }
-    } else if (std.mem.eql(u8, distro_id, "debian") or
-        std.mem.eql(u8, distro_id, "ubuntu") or
-        std.mem.eql(u8, distro_id, "linuxmint"))
-    {
-        for (debian_paths) |path| {
-            std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch continue;
-            return path;
-        }
-    } else if (std.mem.eql(u8, distro_id, "fedora")) {
-        for (fedora_paths) |path| {
-            std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch continue;
-            return path;
-        }
-    } else if (std.mem.eql(u8, distro_id, "opensuse")) {
-        for (opensuse_paths) |path| {
-            std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch continue;
-            return path;
-        }
+    for (paths) |path| {
+        std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch continue;
+        return path;
     }
-
-    std.debug.print("Error: OVMF firmware file not found. Please use the -DOVMF option to specify the path to the OVMF firmware file.\n", .{});
-    std.process.exit(1);
+    return null;
 }
 
 fn getDistro(b: *std.Build) ![]const u8 {
